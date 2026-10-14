@@ -31,6 +31,8 @@ from hitl_pmp.core.metrics.types import PracticeSessionEnd, TaskOutcome
 from hitl_pmp.core.practice_costs import ExecutionCharge, PracticeAccounting, PracticeCosts
 from hitl_pmp.methods.practice_makes_perfect.ees_method import EesMethod
 from hitl_pmp.practice_loop import PracticeLoop, PracticeResetPolicy
+from hitl_pmp.recording.run_record.types import RECORDING_FILENAME, Phase
+from hitl_pmp.recording.run_record.writer import RunRecordWriter
 
 
 class PracticeClock(BaseModel):
@@ -204,27 +206,28 @@ class DeploymentSnapshot:
 
 class StepEvaluation:
     @staticmethod
-    def run(*, snapshot: str, configuration: dict[str, Any], output: str) -> dict[str, Any]:
+    def run(
+        *,
+        snapshot: str,
+        configuration: dict[str, Any],
+        output: str,
+        checkpoint: int | None = None,
+    ) -> dict[str, Any]:
         # Import here to avoid a cycle with the domain's CLI composition root.
         from hitl_pmp.environments.tossing3d.cli import Tossing3DCli
+        from hitl_pmp.environments.tossing3d.recording import Tossing3DRecording
         from hitl_pmp.environments.tossing3d.skill_provider import Tossing3DSkillProvider
-        from hitl_pmp.environments.tossing3d.state_log import StateLogHeader, StateLogWriter
 
         args = argparse.Namespace(**configuration)
         directory = Path(output)
         directory.mkdir(parents=True, exist_ok=False)
         raw = Path(snapshot).read_bytes()
         problem = Tossing3DCli.build_evaluation_problem(args=args)
-        writer = StateLogWriter(
-            output_path=directory / "states.jsonl",
-            header=StateLogHeader(
-                layout=problem.env.layout,
-                variant=args.variant,
-                scene_bg=args.scene_bg,
-                canonical_seed=args.canonical_seed,
-                seed=args.seed,
-                test_env_seed_offset=args.test_env_seed_offset,
-            ),
+        writer = Tossing3DRecording.writer(
+            env=problem.env,
+            args=args,
+            method=args.method,
+            output_path=directory / RECORDING_FILENAME,
         )
         problem.env.attach_state_log_writer(writer=writer)
         results: list[dict[str, Any]] = []
@@ -239,6 +242,10 @@ class StepEvaluation:
             )
             for index, task in enumerate(tasks):
                 state = problem.reset_to_task(task=task)
+                seed = int(task.initial_state.get(obj=problem.env.scene, feature_name="seed"))
+                writer.begin_segment(
+                    phase=Phase.EVALUATION, checkpoint=checkpoint, task_index=index, task_seed=seed
+                )
                 policy = method.get_task_policy(task=task)
                 backend = problem.env.backend()
                 clock = EvaluationClock(
@@ -259,6 +266,13 @@ class StepEvaluation:
                             state = problem.take_action(action=action.action)
                         except ControlStepLimitReached:
                             problem.env._log_skill_ticks(action=action.action)
+                            writer.robot_action(
+                                label=action.label,
+                                start_step=previous,
+                                end_step=clock.steps,
+                                success=False,
+                                outcome="interrupted: evaluation step budget",
+                            )
                             break
                         StepFiles.event(
                             path=directory / "actions.jsonl",
@@ -266,6 +280,13 @@ class StepEvaluation:
                             label=action.label,
                             start_step=previous,
                             end_step=clock.steps,
+                        )
+                        writer.robot_action(
+                            label=action.label,
+                            start_step=previous,
+                            end_step=clock.steps,
+                            success=problem.env.last_skill_error() is None,
+                            outcome=problem.env.last_skill_error(),
                         )
                         if clock.steps == previous:
                             reason = "zero_step_controller_failure"
@@ -276,11 +297,12 @@ class StepEvaluation:
                     reason = "goal"
                 results.append({
                     "task": index,
-                    "seed": int(task.initial_state.get(obj=problem.env.scene, feature_name="seed")),
+                    "seed": seed,
                     "solved": clock.solved,
                     "steps": clock.steps,
                     "reason": reason,
                 })
+                writer.end_segment(success=clock.solved, outcome=reason, steps=clock.steps)
                 StepFiles.json(path=directory / "progress.json", value={"tasks": results})
             result = {
                 "complete": True,
@@ -305,11 +327,11 @@ class StepProtocolEntry:
     def run(*, args: argparse.Namespace, method_cli: Any) -> None:
         from hitl_pmp.core.method.skill_provider import DomainContext
         from hitl_pmp.environments.tossing3d.cli import Tossing3DCli as DomainCli
+        from hitl_pmp.environments.tossing3d.recording import Tossing3DRecording
         from hitl_pmp.environments.tossing3d.skill_provider import (
             Tossing3DOracle,
             Tossing3DSkillProvider,
         )
-        from hitl_pmp.environments.tossing3d.state_log import StateLogHeader, StateLogWriter
 
         # Method CLI factories remain authoritative for all algorithm configuration.
         class Tossing3DCli:
@@ -318,16 +340,11 @@ class StepProtocolEntry:
                 problem = DomainCli.build_practice_problem(args=args)
                 output = Path(args.output_dir)
                 output.mkdir(parents=True, exist_ok=True)
-                writer = StateLogWriter(
-                    output_path=output / "tossing3d_state_log.jsonl",
-                    header=StateLogHeader(
-                        layout=problem.env.layout,
-                        variant=args.variant,
-                        scene_bg=args.scene_bg,
-                        canonical_seed=args.canonical_seed,
-                        seed=args.seed,
-                        test_env_seed_offset=args.test_env_seed_offset,
-                    ),
+                writer = Tossing3DRecording.writer(
+                    env=problem.env,
+                    args=args,
+                    method=args.method,
+                    output_path=output / RECORDING_FILENAME,
                 )
                 problem.env.attach_state_log_writer(writer=writer)
                 context = DomainContext(
@@ -343,7 +360,7 @@ class StepProtocolEntry:
                 )
                 try:
                     StepPracticeRunner.run(
-                        args=args, method=method_factory(context), problem=problem
+                        args=args, method=method_factory(context), problem=problem, recorder=writer
                     )
                 finally:
                     writer.close()
@@ -354,7 +371,13 @@ class StepProtocolEntry:
 
 class StepPracticeRunner:
     @staticmethod
-    def run(*, args: argparse.Namespace, method: Any, problem: Any) -> Metrics:
+    def run(
+        *,
+        args: argparse.Namespace,
+        method: Any,
+        problem: Any,
+        recorder: RunRecordWriter | None = None,
+    ) -> Metrics:
         if args.env != "tossing3d" or args.method not in {"ees", "pomdp"}:
             raise ValueError("Step protocol currently supports Tossing3D EES and PDDL")
         if args.practice_reset_policy != PracticeResetPolicy.NEVER:
@@ -383,6 +406,8 @@ class StepPracticeRunner:
         endpoint = "running"
         early_stop = False
         problem.hard_reset()
+        recorder = recorder or RunRecordWriter.disabled()
+        recorder.begin_segment(phase=Phase.PRACTICE, scene_seed=args.seed)
         cost_path = getattr(args, "practice_cost_config", None)
         accounting = (
             PracticeAccounting(costs=PracticeCosts.load(path=cost_path)) if cost_path else None
@@ -452,6 +477,7 @@ class StepPracticeRunner:
                     snapshot=str(path),
                     configuration=configuration,
                     output=str(output / "evaluations" / f"{index:04d}"),
+                    checkpoint=index,
                 ),
             ))
             StepFiles.json(path=output / "measurements.json", value=records)
@@ -512,6 +538,7 @@ class StepPracticeRunner:
                 StepFiles.event(
                     path=events, event="session_start", cycle=cycle, practice_steps=clock.steps
                 )
+                recorder.begin_cycle(cycle=cycle, task=task, start_step=clock.steps)
                 for action_index in range(args.max_steps_per_interaction):
                     status()
                     if clock.steps >= clock.budget or early_stop:
@@ -562,6 +589,15 @@ class StepPracticeRunner:
                                 cost=cost,
                                 success=success,
                             )
+                            recorder.human_action(
+                                skill=name,
+                                objects=(destination,),
+                                start_step=before_count,
+                                end_step=clock.steps,
+                                success=success,
+                                cost=cost,
+                                cycle=cycle,
+                            )
                         state = problem.get_current_state()
                         method.observe_help_granted(state=state)
                         actions += 1
@@ -602,6 +638,19 @@ class StepPracticeRunner:
                         interrupted=interrupted,
                         cost=accounting.total_cost - before_cost if accounting else None,
                         skill_error=problem.env.last_skill_error(),
+                    )
+                    recorder.robot_action(
+                        label=action.label,
+                        start_step=before_count,
+                        end_step=clock.steps,
+                        success=completed and problem.env.last_skill_error() is None,
+                        outcome=(
+                            "interrupted: practice step budget"
+                            if interrupted
+                            else problem.env.last_skill_error()
+                        ),
+                        cost=accounting.total_cost - before_cost if accounting else None,
+                        cycle=cycle,
                     )
                     if interrupted:
                         break
@@ -652,6 +701,7 @@ class StepPracticeRunner:
             StepFiles.event(
                 path=events, event="practice_end", practice_steps=clock.steps, reason=endpoint
             )
+            recorder.end_segment(outcome=endpoint, steps=clock.steps)
             status()
             pool.shutdown(wait=True)
             evaluation_records = []
