@@ -164,26 +164,46 @@ def test_early_stop_requires_three_consecutive_complete_distinct_perfect_sweeps(
     def perfect(step):  # noqa: PLR0917 -- test record builder
         return dict(practice_steps=step, num_solved=10, num_total=10, complete=True)
 
-    assert EvaluationStopping.reached(records=[perfect(1700), perfect(3400), perfect(5100)])
-    assert not EvaluationStopping.reached(records=[perfect(1700), perfect(1700), perfect(3400)])
+    assert EvaluationStopping.reached(
+        records=[perfect(1700), perfect(3400), perfect(5100)], num_tasks=10
+    )
+    assert not EvaluationStopping.reached(
+        records=[perfect(1700), perfect(1700), perfect(3400)], num_tasks=10
+    )
     assert not EvaluationStopping.reached(
         records=[
             perfect(1700),
             dict(practice_steps=3400, complete=False),
             perfect(5100),
             perfect(6800),
-        ]
+        ],
+        num_tasks=10,
     )
     assert not EvaluationStopping.reached(
         records=[
             perfect(1700),
             dict(practice_steps=3400, num_solved=9, num_total=10),
             perfect(5100),
-        ]
+        ],
+        num_tasks=10,
     )
     assert not EvaluationStopping.reached(
-        records=[dict(practice_steps=s, num_solved=1, num_total=1) for s in range(3)]
+        records=[dict(practice_steps=s, num_solved=1, num_total=1) for s in range(3)],
+        num_tasks=10,
     )
+
+
+def test_perfect_means_every_configured_task_not_ten():
+    from hitl_pmp.step_protocol import EvaluationStopping
+
+    def sweep(step, solved, total):  # noqa: PLR0917 -- test record builder
+        return dict(practice_steps=step, num_solved=solved, num_total=total, complete=True)
+
+    three_of_three = [sweep(s, 3, 3) for s in (15000, 30000, 45000)]
+    assert EvaluationStopping.reached(records=three_of_three, num_tasks=3)
+    assert not EvaluationStopping.reached(records=three_of_three, num_tasks=10)
+    ten_of_ten = [sweep(s, 10, 10) for s in (15000, 30000, 45000)]
+    assert not EvaluationStopping.reached(records=ten_of_ten, num_tasks=3)
 
 
 def test_early_stop_waits_for_preceding_pending_evaluations():
@@ -200,4 +220,4 @@ def test_early_stop_waits_for_preceding_pending_evaluations():
     records = EvaluationStopping.completed(futures=futures)
     assert not records[0]["complete"]
     assert records[1]["num_solved"] == 10
-    assert not EvaluationStopping.reached(records=records)
+    assert not EvaluationStopping.reached(records=records, num_tasks=10)
