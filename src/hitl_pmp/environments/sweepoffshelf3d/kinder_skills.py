@@ -91,6 +91,20 @@ HAND_ALLOWANCE = 0.001
 PRE_GRASP_RISE = 0.03
 # How far the hand backs out toward the base when the retract cannot plan from where it is.
 BACK_OUT = 0.15
+# The return's nudge (`KinderSkills.nudge_clear_of_walls`). A cube nearer a box wall than
+# the open gripper's reach plus upstream's grasp clearance is pushed toward the box
+# centre with the closed gripper, re-observed, and pushed again if it is still too close.
+NUDGE_TRIES = 3
+# Aim this far inside the region where every grasp yaw fits, for the push's own error.
+NUDGE_MARGIN = 0.01
+NUDGE_LEAN_DEG = 20.0
+# The pusher's tip ends this far below the cube's top face, and starts this far from it.
+NUDGE_DEPTH = 0.004
+NUDGE_STANDOFF = 0.004
+# Closest the pusher may come to a wall it is lowered beside.
+NUDGE_WALL_CLEARANCE = 0.002
+NUDGE_HOVER = 0.10
+NUDGE_PUSH_SEGMENTS = 8
 
 
 class FollowPlans:

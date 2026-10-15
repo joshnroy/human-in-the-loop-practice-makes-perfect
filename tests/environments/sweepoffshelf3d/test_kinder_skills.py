@@ -144,6 +144,29 @@ def test_a_returned_cube_rests_on_the_shelf_or_the_skill_says_it_failed(*, env, 
     assert _arm_from_home(env=env) < RETRACT_TOLERANCE
 
 
+def _into_box(*, env, cube, gap_x=None, gap_y=None):
+    """Teleport `cube` into the box, `gap_*` metres between its face and the inner wall
+    on the far (+x) / left (+y) side when given, centred on that axis otherwise."""
+    (x0, y0, x1, y1), _ = env.backend().core().box_interior()
+    half = 0.01
+    x = (x0 + x1) / 2 if gap_x is None else x1 - half - gap_x
+    y = (y0 + y1) / 2 if gap_y is None else y1 - half - gap_y
+    _teleport(env=env, name=cube, position=[x, y, 0.021])
+    assert ("InBox", (cube, "box_0")) in env.backend().abstract_atoms()
+
+
+def test_a_cube_against_the_box_far_wall_is_returned_to_the_shelf(*, env):
+    """cccc-determinized-p0's cube_4 lay 3.4 cm from the far wall: KINDER's top-down
+    PickCube found no grasp at any of its four yaws -- two put the open fingers into the
+    wall, two put the base on the cupboard -- and the return failed with 0 steps."""
+    env.reset_to_seed(seed=0)
+    _into_box(env=env, cube="cube_3", gap_x=0.03)
+    atoms = _act(env=env, skill="ReturnCubeToShelfFromBox", cube=3)
+    assert ("OnShelf", ("cube_3",)) in atoms, env.last_skill_error()
+    assert ("HandEmpty", ("robot",)) in atoms
+    assert _arm_from_home(env=env) < RETRACT_TOLERANCE
+
+
 # Where a SweepShelf that lost the wiper left the arm, reproducing cccc-determinized-p1
 # on 2026-10-14: the hand just inside the cupboard's open front, clear of everything in
 # MuJoCo, but a finger pad inside KINDER's PyBullet cupboard model.
