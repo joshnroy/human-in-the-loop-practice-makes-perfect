@@ -128,15 +128,19 @@ def test_a_cube_wedged_in_a_box_corner_is_refused_without_moving_it(*, env, stat
     ("state_id", "cube"),
     [("harvest-ReturnCubeToShelfFromBox-17", "cube_1"), ("floor-out-left-near", "cube_0")],
 )
-def test_every_candidate_keeps_upstreams_clearance_from_the_box_and_cupboard(
+def test_every_candidate_keeps_its_clearance_from_the_box_and_cupboard(
     *, env, states, state_id, cube
 ):
     """Measured independently of the search's own check: at the grasp, the pre-grasp and
-    the end of the lift, no arm or gripper geom comes within upstream's
-    `PickCubeController.GRASP_OBSTACLE_CLEARANCE` of the box, the cupboard or another cube."""
+    the end of the lift, no arm or gripper geom comes within the clearance -- upstream's
+    `PickCubeController.GRASP_OBSTACLE_CLEARANCE` on the floor, `BOX_GRASP_CLEARANCE` in
+    the box -- of the box, the cupboard or another cube."""
     from kinder_models.dynamic3d.tossing.parameterized_skills import PickCubeController
 
-    from hitl_pmp.environments.sweepoffshelf3d.floor_pick import FloorPicks
+    from hitl_pmp.environments.sweepoffshelf3d.floor_pick import (
+        BOX_GRASP_CLEARANCE,
+        FloorPicks,
+    )
 
     _restore(env=env, states=states, state_id=state_id)
     kinder = env.controllers()._kinder  # noqa: SLF001
@@ -158,7 +162,9 @@ def test_every_candidate_keeps_upstreams_clearance_from_the_box_and_cupboard(
         for g in sorted(shelf.robot_geoms)
         if collides(g=g) and m.body(m.geom_bodyid[g]).name != "robot_base_link"
     ]
-    clearance = PickCubeController.GRASP_OBSTACLE_CLEARANCE
+    in_box = ("InBox", (cube, "box_0")) in kinder.backend.abstract_atoms()
+    clearance = BOX_GRASP_CLEARANCE if in_box else PickCubeController.GRASP_OBSTACLE_CLEARANCE
+    assert FloorPicks(kinder=kinder).clearance(cube=cube) == clearance
     seen = 0
     for grasp in FloorPicks(kinder=kinder).candidates(cube=cube):
         for conf in (grasp.grasp_conf, grasp.pre_conf, grasp.lift_conf):
@@ -174,3 +180,12 @@ def test_every_candidate_keeps_upstreams_clearance_from_the_box_and_cupboard(
         if seen >= 5:
             break
     assert seen > 0
+
+
+def test_box_picks_reserve_5mm_and_floor_picks_keep_upstreams_1cm():
+    from kinder_models.dynamic3d.tossing.parameterized_skills import PickCubeController
+
+    from hitl_pmp.environments.sweepoffshelf3d.floor_pick import BOX_GRASP_CLEARANCE
+
+    assert BOX_GRASP_CLEARANCE == 0.005
+    assert PickCubeController.GRASP_OBSTACLE_CLEARANCE == 0.01

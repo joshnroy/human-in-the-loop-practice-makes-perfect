@@ -20,8 +20,9 @@ are this package's and the planning is KINDER's:
    robot first;
 3. each (grasp, base) solved on MuJoCo's own kinematics at the grasp, the pre-grasp and
    the end of the lift, and kept only if every robot geom stays upstream's
-   `PickCubeController.GRASP_OBSTACLE_CLEARANCE` from the box, the cupboard and the other
-   cubes there, with no other cube where the pads close (`KinderSkills.cube_between_pads`);
+   `PickCubeController.GRASP_OBSTACLE_CLEARANCE` (`BOX_GRASP_CLEARANCE` for a cube in
+   the box) from the box, the cupboard and the other cubes there, with no other cube
+   where the pads close (`KinderSkills.cube_between_pads`);
 4. KINDER's `shelf.PickShelfController` plans the base path, the arm to the pre-grasp
    and the held-cube retract home, re-checked in MuJoCo (`KinderSkills.drive`); the
    descent to the grasp and the straight lift run on MuJoCo's kinematics
@@ -70,6 +71,11 @@ FLOOR_PICK_PRE_BACK = 0.05
 # rim by `BOX_RIM_CLEARANCE`.
 FLOOR_PICK_LIFT = 0.10
 BOX_RIM_CLEARANCE = 0.04
+# The clearance (m) every arm and gripper geom keeps from the box, the cupboard and the
+# other cubes when the cube is in the box; a floor pick keeps upstream's
+# `PickCubeController.GRASP_OBSTACLE_CLEARANCE` (1 cm). MuJoCo's no-penetration check
+# (`ShelfSkills.ik`) applies to both.
+BOX_GRASP_CLEARANCE = 0.005
 # Base distances (m) from the cube, and headings around it, each base facing the cube.
 FLOOR_PICK_REACHES = (0.55, 0.45, 0.65)
 FLOOR_PICK_AROUND_DEG = tuple(range(0, 360, 30))
@@ -217,6 +223,7 @@ class FloorPicks:
         bases = [b for b in self.bases(centre=centre) if kinder.base_clear(base=b)]
         drivable: dict[int, bool] = {}
         lift_to = self.lift_height(cube=cube, centre=centre)
+        clearance = self.clearance(cube=cube)
         for lean, hand in self.hands(cube=cube, centre=centre):
             if any(float(hand[:3, 2] @ t) > SHELF_PICK_SAME_APPROACH for t in tried or ()):
                 continue
@@ -231,7 +238,9 @@ class FloorPicks:
                     drivable[i] = kinder.base_drivable(base=base)
                 if not drivable[i]:
                     continue
-                grasp_conf = self.clear_conf(pose=hand, base=base, cube=cube, seed=None)
+                grasp_conf = self.clear_conf(
+                    pose=hand, base=base, cube=cube, seed=None, clearance=clearance
+                )
                 if grasp_conf is None:
                     continue
                 if kinder.cube_between_pads(base=base, arm=grasp_conf, cube=cube):
@@ -239,10 +248,14 @@ class FloorPicks:
                     # cubes face to face in the box came out together and blocked the
                     # base), so the grasp is refused rather than tried last.
                     continue
-                pre_conf = self.clear_conf(pose=pre, base=base, cube=cube, seed=grasp_conf)
+                pre_conf = self.clear_conf(
+                    pose=pre, base=base, cube=cube, seed=grasp_conf, clearance=clearance
+                )
                 if pre_conf is None:
                     continue
-                lift_conf = self.clear_conf(pose=lift, base=base, cube=cube, seed=grasp_conf)
+                lift_conf = self.clear_conf(
+                    pose=lift, base=base, cube=cube, seed=grasp_conf, clearance=clearance
+                )
                 if lift_conf is None:
                     continue
                 yield FloorGrasp(
@@ -327,7 +340,13 @@ class FloorPicks:
         return float(horizontal @ inward / np.linalg.norm(inward)) >= FLOOR_PICK_MIN_FACING
 
     def clear_conf(
-        self, *, pose: np.ndarray, base: np.ndarray, cube: str, seed: np.ndarray | None
+        self,
+        *,
+        pose: np.ndarray,
+        base: np.ndarray,
+        cube: str,
+        seed: np.ndarray | None,
+        clearance: float,
     ) -> np.ndarray | None:
         """The arm at the pinch-site `pose` from `base`, on MuJoCo's kinematics, with no
         penetration (`ShelfSkills.ik`), searched from home (`seed` None) or kept within
@@ -350,20 +369,28 @@ class FloorPicks:
             jump = np.max(np.abs((conf - seed + np.pi) % (2 * np.pi) - np.pi))
             if jump > SHELF_PICK_MAX_JUMP:
                 return None
-        if not self.keeps_clearance(base=base, arm=conf, cube=cube):
+        if not self.keeps_clearance(base=base, arm=conf, cube=cube, clearance=clearance):
             return None
         return self.kinder.wrapped(arm=conf)
 
-    def keeps_clearance(self, *, base: np.ndarray, arm: np.ndarray, cube: str) -> bool:
-        """Every collision geom of the arm and gripper at least upstream's
-        `PickCubeController.GRASP_OBSTACLE_CLEARANCE` from the box, the cupboard and every
-        cube but `cube`, at this base and arm. Upstream reserves it, in its own planning
-        scene, from every non-target obstacle on the way down to the grasp."""
+    def clearance(self, *, cube: str) -> float:
+        """The clearance a grasp on `cube` keeps: `BOX_GRASP_CLEARANCE` in the box,
+        upstream's `PickCubeController.GRASP_OBSTACLE_CLEARANCE` anywhere else. Upstream
+        reserves it, in its own planning scene, from every non-target obstacle on the way
+        down to the grasp."""
         from kinder_models.dynamic3d.tossing.parameterized_skills import PickCubeController
 
+        if self.support(cube=cube) == "box":
+            return BOX_GRASP_CLEARANCE
+        return float(PickCubeController.GRASP_OBSTACLE_CLEARANCE)
+
+    def keeps_clearance(
+        self, *, base: np.ndarray, arm: np.ndarray, cube: str, clearance: float
+    ) -> bool:
+        """Every collision geom of the arm and gripper at least `clearance` from the box,
+        the cupboard and every cube but `cube`, at this base and arm."""
         shelf = self.shelf
         m, d = shelf.model, shelf.ik_data
-        clearance = PickCubeController.GRASP_OBSTACLE_CLEARANCE
         d.qpos[:] = shelf.data.qpos
         d.qpos[shelf.ba] = base
         d.qpos[shelf.qa] = arm
