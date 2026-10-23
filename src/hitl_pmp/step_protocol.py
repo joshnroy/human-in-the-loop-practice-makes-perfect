@@ -811,6 +811,9 @@ class StepPracticeRunner:
     # A run whose planner opens this many sessions in a row with a STOP has stopped
     # practising: nothing changes between them, so the next would stop too.
     REPEATED_STOP_LIMIT: ClassVar[int] = 10
+    # A planner can stop practising by asking for help instead: sessions of human resets
+    # with no robot action change nothing it learns from, so they share STOP's limit.
+    REPEATED_NO_ROBOT_ACTION_LIMIT: ClassVar[int] = REPEATED_STOP_LIMIT
     # A session of skills each refused at planning executes no control step, so the
     # next session plans from the same state and refuses the same way.
     REPEATED_ZERO_STEP_LIMIT: ClassVar[int] = 5
@@ -988,6 +991,7 @@ class StepPracticeRunner:
         endpoint = "running"
         early_stop = False
         stop_streak = 0
+        no_robot_streak = 0
         zero_step_streak = 0
         accounting: PracticeAccounting | None
         if saved is None:
@@ -1017,6 +1021,8 @@ class StepPracticeRunner:
             # Absent from a checkpoint written before this streak existed: it then
             # starts again, which can only delay `repeated_zero_step`, never trip it.
             zero_step_streak = saved.get("zero_step_streak", 0)
+            # Likewise for `repeated_no_robot_action`; `stop_streak` is a lower bound.
+            no_robot_streak = saved.get("no_robot_streak", stop_streak)
             started -= saved["elapsed_seconds"]
             StepPracticeRunner.record_resume(args=args, events=events, saved=saved)
         recorder = recorder or RunRecordWriter.disabled()
@@ -1214,6 +1220,7 @@ class StepPracticeRunner:
                     ],
                     "stop_streak": stop_streak,
                     "zero_step_streak": zero_step_streak,
+                    "no_robot_streak": no_robot_streak,
                     "elapsed_seconds": time.monotonic() - started,
                     "clock": clock.model_dump(
                         include={
@@ -1262,6 +1269,9 @@ class StepPracticeRunner:
                     "stop_on_no_practice_action": stop_on_no_practice_action,
                     "stop_skill_steps": 1,
                     "repeated_stop_limit": StepPracticeRunner.REPEATED_STOP_LIMIT,
+                    "repeated_no_robot_action_limit": (
+                        StepPracticeRunner.REPEATED_NO_ROBOT_ACTION_LIMIT
+                    ),
                     "repeated_zero_step_limit": zero_step_limit,
                     "robot_duration_prior_steps": getattr(
                         method, "robot_duration_prior_steps", None
@@ -1390,6 +1400,7 @@ class StepPracticeRunner:
                 actions = 0
                 stopped = False
                 session_robot_steps = clock.robot_steps
+                session_robot_invocations = robot_invocations
                 session_human_invocations = clock.human_invocations
                 StepFiles.event(
                     path=events, event="session_start", cycle=cycle, practice_steps=clock.steps
@@ -1530,6 +1541,8 @@ class StepPracticeRunner:
                     endpoint = forced
                     break
                 stop_streak = stop_streak + 1 if stopped and actions == 0 else 0
+                robot_acted = robot_invocations > session_robot_invocations
+                no_robot_streak = 0 if robot_acted else no_robot_streak + 1
                 # The always-ask wrapper's reset after a STOP-only session is that
                 # session's own last act, so the session stays STOP-only for both streaks.
                 owed = method.stop_only_session_reset() if stopped and actions == 0 else None
@@ -1542,6 +1555,11 @@ class StepPracticeRunner:
                     break
                 if stop_streak >= StepPracticeRunner.REPEATED_STOP_LIMIT:
                     endpoint = "repeated_stop"
+                    break
+                # Checked second, so a streak made only of STOP-only sessions keeps
+                # `repeated_stop`'s name; one with a human reset in it gets this one.
+                if no_robot_streak >= StepPracticeRunner.REPEATED_NO_ROBOT_ACTION_LIMIT:
+                    endpoint = "repeated_no_robot_action"
                     break
                 # A STOP's own charge is not a control step, and a STOP-only session
                 # (no actions) is `repeated_stop`'s: it neither extends nor breaks this.

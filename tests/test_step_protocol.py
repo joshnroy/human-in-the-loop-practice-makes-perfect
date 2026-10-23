@@ -974,6 +974,122 @@ def test_a_session_with_an_action_resets_the_stop_streak(*, tmp_path):
     assert len(_stop_events(output=output)) == 20
 
 
+def _near_reset() -> HumanCubeBinResetRequested:
+    return HumanCubeBinResetRequested(cost=1.0, destination="robot_side")
+
+
+def _reset_only_sessions(*, lengths: list[int], stop: bool = True) -> list:
+    """Sessions of human resets and no robot action, each closed by a STOP if `stop`."""
+    from hitl_pmp.core.method.method import InteractionComplete
+
+    closing = [InteractionComplete(planner_stop=True)] if stop else []
+    return [item for n in lengths for item in [_near_reset()] * n + closing]
+
+
+def test_reset_only_sessions_ending_in_stop_end_the_run(*, tmp_path):
+    """determinized s4 of t3-final-20261023: after robot practice, every session is 13-19
+    `reset_cube_and_bin_near` then a STOP. No robot acts, so ten in a row end practice."""
+    from hitl_pmp.core.method.method import InteractionComplete
+
+    lengths = [13, 16, 19, 14, 15, 17, 18, 13, 16, 14, 15, 19]
+    output = tmp_path / "run"
+    StepPracticeRunner.run(
+        environment=FakeStepProtocol,
+        args=_step_args(output_dir=output, budget=10_000, interval=10_000),
+        method=_scripted_method(
+            script=[2, InteractionComplete(planner_stop=True)]
+            + _reset_only_sessions(lengths=lengths)
+        ),
+        problem=FakeProblem(),
+        evaluations=FakeEvaluations(),
+    )
+    assert _endpoint(output=output) == "repeated_no_robot_action"
+    assert len(_session_starts(output=output)) == 11
+    assert len(_human_events(output=output)) == sum(lengths[:10])
+    # Robot 2 + its STOP, then each reset-only session's resets and STOP.
+    assert _measured(output=output)[-1] == 3 + sum(lengths[:10]) + 10
+    protocol = json.loads((output / "step_protocol.json").read_text())
+    assert protocol["repeated_no_robot_action_limit"] == 10
+
+
+def test_reset_only_sessions_without_a_stop_also_end_the_run(*, tmp_path):
+    output = tmp_path / "run"
+    StepPracticeRunner.run(
+        environment=FakeStepProtocol,
+        args=_step_args(
+            output_dir=output, budget=10_000, interval=10_000, max_steps_per_interaction=3
+        ),
+        method=_scripted_method(script=_reset_only_sessions(lengths=[3] * 12, stop=False)),
+        problem=FakeProblem(),
+        evaluations=FakeEvaluations(),
+    )
+    assert _endpoint(output=output) == "repeated_no_robot_action"
+    assert len(_session_starts(output=output)) == 10
+    assert _stop_events(output=output) == []
+
+
+@pytest.mark.parametrize("robot_steps", [1, 0], ids=["control-step", "refused"])
+def test_a_session_with_a_robot_action_resets_the_no_robot_action_streak(*, tmp_path, robot_steps):
+    """Any robot skill, even one refused at planning, is a robot action: nine reset-only
+    sessions, one with a robot action, then ten more."""
+    from hitl_pmp.core.method.method import InteractionComplete
+
+    stop = InteractionComplete(planner_stop=True)
+    output = tmp_path / "run"
+    StepPracticeRunner.run(
+        environment=FakeStepProtocol,
+        args=_step_args(output_dir=output, budget=10_000, interval=10_000),
+        method=_scripted_method(
+            script=_reset_only_sessions(lengths=[2] * 9)
+            + [_near_reset(), robot_steps, stop]
+            + _reset_only_sessions(lengths=[2] * 12)
+        ),
+        problem=FakeProblem(),
+        evaluations=FakeEvaluations(),
+    )
+    assert _endpoint(output=output) == "repeated_no_robot_action"
+    assert len(_session_starts(output=output)) == 20
+
+
+def test_stop_only_and_reset_only_sessions_share_one_streak(*, tmp_path):
+    """Five STOP-only sessions then five reset-only ones: ten in a row with no robot
+    action. Not all were STOP-only, so it is not `repeated_stop`."""
+    from hitl_pmp.core.method.method import InteractionComplete
+
+    stop = InteractionComplete(planner_stop=True)
+    output = tmp_path / "run"
+    StepPracticeRunner.run(
+        environment=FakeStepProtocol,
+        args=_step_args(output_dir=output, budget=10_000, interval=10_000),
+        method=_scripted_method(script=[stop] * 5 + _reset_only_sessions(lengths=[1] * 12)),
+        problem=FakeProblem(),
+        evaluations=FakeEvaluations(),
+    )
+    assert _endpoint(output=output) == "repeated_no_robot_action"
+    assert len(_session_starts(output=output)) == 10
+
+
+def test_reset_only_sessions_still_reset_the_zero_step_streak(*, tmp_path):
+    """The zero-step net is unchanged: a human reset is still progress for it, so only the
+    two zero-step sessions in a row at the end trip it."""
+    output = tmp_path / "run"
+    StepPracticeRunner.run(
+        environment=FakeStepProtocol,
+        args=_step_args(
+            output_dir=output,
+            budget=10_000,
+            interval=10_000,
+            max_steps_per_interaction=1,
+            repeated_zero_step_limit=2,
+        ),
+        method=_scripted_method(script=[0, _near_reset()] * 3 + [0, 0]),
+        problem=FakeProblem(),
+        evaluations=FakeEvaluations(),
+    )
+    assert _endpoint(output=output) == "repeated_zero_step"
+    assert len(_session_starts(output=output)) == 8
+
+
 def _session_starts(*, output) -> list[int]:
     return [e["practice_steps"] for e in _events(output=output) if e["event"] == "session_start"]
 
