@@ -155,6 +155,12 @@ SHELF_PICK_FAR_BACK = 0.08
 # outside the cupboard's open front, and this much higher than the pre-grasp.
 SHELF_PICK_EXIT = 0.06
 SHELF_PICK_EXIT_RISE = 0.02
+# A picked cube is first raised straight up this far (m), out from among its neighbours:
+# its own height, so its bottom face passes over theirs, and 1 cm more for how far the
+# executed hand strays from its line. Backed straight out along a leaned approach it
+# moved sideways as much as up, into the neighbour in front of it: 53.6 mm on
+# layout-35, 10.6 mm on layout-0 (2026-10-23).
+SHELF_PICK_LIFT_RISE = 2 * O.cube_half_size + 0.01
 # Penetration (m) KINDER's PyBullet planner allows the shelf pick's approach plan.
 SHELF_PICK_PLANNING_SLACK = 0.008
 # Joint-error gain for carrying a picked cube out along the retract plan. At 2.0, cubes
@@ -1017,13 +1023,13 @@ class KinderSkills:
                 )
             shelf.base_target = shelf.data.qpos[shelf.ba].copy()
             shelf.arm_reference = shelf.data.qpos[shelf.qa].copy()
-            for pose in (pre,) if outside is None else (pre, outside):
+            for pose, count in self.lift_waypoints(pre=pre, outside=outside):
                 try:
                     shelf.path(
                         position=pose[:3, 3],
                         rotation=pose[:3, :3],
                         label=label,
-                        count=3 if pose is pre else 6,
+                        count=count,
                         holding=True,
                     )
                 except SkillFailed as exc:
@@ -1034,6 +1040,23 @@ class KinderSkills:
                     raise RuntimeError(f"the lift out of the cupboard stopped: {exc}") from exc
 
         return lift
+
+    def lift_waypoints(
+        self, *, pre: np.ndarray, outside: np.ndarray | None
+    ) -> list[tuple[np.ndarray, int]]:
+        """`lifter`'s hand poses from where the hand closed, each with its number of
+        straight-line steps: `SHELF_PICK_LIFT_RISE` straight up, then across to the
+        pre-grasp `pre` at no less than that height, then on to `outside`, or down onto
+        `pre` itself when there is no `outside`. Each ends where the retract plan starts.
+        """
+        up = self.shelf.site_pose()
+        up[2, 3] += SHELF_PICK_LIFT_RISE
+        over = pre.copy()
+        over[2, 3] = max(float(pre[2, 3]), float(up[2, 3]))
+        out = [(up, 3), (over, 3)]
+        if outside is not None:
+            return [*out, (outside, 6)]
+        return out if over[2, 3] == pre[2, 3] else [*out, (pre, 2)]
 
     def shelf_exit(
         self, *, pre: np.ndarray, pre_conf: np.ndarray, base: np.ndarray, cube: str
