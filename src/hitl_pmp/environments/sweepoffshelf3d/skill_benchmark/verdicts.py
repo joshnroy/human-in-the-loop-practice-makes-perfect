@@ -32,9 +32,10 @@ from .types import CaseResult, SkillThreshold, SkillVerdict
 # PickCubeFromShelf is a deliberate gate lowering (Josh, 2026-10-23): #539's neighbour
 # refusals leave about 1/4 of shelf picks refused, measured 75/100 in the wiper-on-top
 # scene with a 6 mm wiper margin; the gate is that minus 3. A fix to the shelf pick's
-# grasp and base generation is in progress; raise this back when it lands.
+# grasp and base generation is in progress; raise this back when it lands. The
+# 2026-10-23 re-harvest left 97 cases, and 72/100 scaled to 70/97 (Josh, 2026-10-23).
 THRESHOLDS: dict[str, SkillThreshold] = {
-    S.PICK_CUBE_FROM_SHELF.name: SkillThreshold(min_successes=72, out_of=100),
+    S.PICK_CUBE_FROM_SHELF.name: SkillThreshold(min_successes=70, out_of=97),
     S.PICK_CUBE_FROM_FLOOR.name: SkillThreshold(min_successes=11, out_of=11),
     S.RETURN_CUBE_TO_SHELF_FROM_FLOOR.name: SkillThreshold(min_successes=11, out_of=11),
     S.RETURN_CUBE_TO_SHELF_FROM_BOX.name: SkillThreshold(
