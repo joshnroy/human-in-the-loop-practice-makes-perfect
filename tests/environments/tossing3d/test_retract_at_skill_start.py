@@ -66,7 +66,7 @@ def _arm_and_base(*, env: Tossing3DEnvironment) -> tuple[np.ndarray, np.ndarray]
     return arm, base
 
 
-def _retracted(arm: np.ndarray) -> bool:
+def _retracted(*, arm: np.ndarray) -> bool:
     wrapped = (arm - _RETRACT + np.pi) % (2 * np.pi) - np.pi
     return bool(np.max(np.abs(wrapped)) <= _RETRACTED_TOLERANCE)
 
@@ -94,7 +94,7 @@ def test_the_recorded_stuck_states_start_with_the_arm_stretched(
 ) -> None:
     _restore(env=live_env, fixture=fixture)
     arm, _ = _arm_and_base(env=live_env)
-    assert not _retracted(arm)
+    assert not _retracted(arm=arm)
 
 
 @pytest.mark.parametrize("fixture", _STUCK)
@@ -118,7 +118,7 @@ def test_a_pick_from_a_stretched_arm_retracts_before_the_base_moves(
         (i for i, (_, base) in enumerate(ticks) if np.max(np.abs(base - base0)) > 1e-3),
         len(ticks),
     )
-    assert any(_retracted(arm) for arm, _ in ticks[: first_base_move + 1])
+    assert any(_retracted(arm=arm) for arm, _ in ticks[: first_base_move + 1])
 
 
 @pytest.mark.parametrize("fixture", _STUCK)
@@ -153,6 +153,6 @@ def test_an_already_retracted_pick_spends_no_steps_retracting(
     env = live_env
     env.reset_to_seed(seed=125)
     arm, _ = _arm_and_base(env=env)
-    assert _retracted(arm)
+    assert _retracted(arm=arm)
     env.take_action(action=np.array([float(env.pick_cube_id), 0.0, 0.0, 0.0, 0.0]))
     assert env.last_skill_error() is None
