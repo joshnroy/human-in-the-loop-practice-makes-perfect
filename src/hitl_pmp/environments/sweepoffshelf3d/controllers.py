@@ -79,6 +79,13 @@ class SweepOffShelf3DControllers(BaseModel):
     def sweep_shelf(self, *, cube: str, offset: float, angle: float) -> None:
         self._run(skill="sweep_shelf", cube=cube, offset=offset, angle=angle)
 
+    def gather_sweep(
+        self, *, gathers: list[tuple[float, float]], sweep_lane: float, sweep_angle: float
+    ) -> None:
+        self._run(
+            skill="gather_sweep", gathers=gathers, sweep_lane=sweep_lane, sweep_angle=sweep_angle
+        )
+
     def return_wiper(self) -> None:
         self._run(skill="return_wiper")
 

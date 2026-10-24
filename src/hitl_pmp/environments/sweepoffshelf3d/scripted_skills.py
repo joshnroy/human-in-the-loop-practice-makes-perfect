@@ -48,7 +48,7 @@ Nothing here imports KINDER: the environment is built by `backend.py` and handed
 
 import contextlib
 from collections.abc import Generator
-from typing import Any, Protocol
+from typing import Annotated, Any, Protocol
 
 import numpy as np
 from pydantic import BaseModel, ConfigDict, Field
@@ -116,6 +116,20 @@ SWEEP_OFFSET_BOUNDS = (-0.10, 0.10)
 SWEEP_ANGLE_BOUNDS = (-45.0, 45.0)
 SWEEP_SPEED = 0.05
 SWEEP_HEIGHT = 0.01
+# GatherSweep (Josh, 2026-10-24, proof of concept): one or more on-shelf gather strokes,
+# then one angled sweep off the edge. Every stroke is [lane, angle]: the line crosses
+# x = GATHER_BAND_X (the middle of the cube band) at y = lane. Past GATHER_STEEP_DEG the
+# lane instead sets the depth at which the line crosses y = 0,
+# GATHER_BAND_X + GATHER_DEPTH_SCALE * lane (lane +-0.20 -> x 1.43..1.57, the band).
+# A gather auto-stops when its head centre reaches y = 0 or GATHER_STOP_BEHIND behind
+# the front edge, whichever comes first along the pull.
+GATHER_BAND_X = 1.50
+GATHER_STOP_BEHIND = 0.03
+GATHER_STEEP_DEG = 60.0
+GATHER_DEPTH_SCALE = 0.35
+GATHER_MIN_STROKE = 0.02
+GATHER_LANE_BOUNDS = (-0.20, 0.20)
+GATHER_ANGLE_BOUNDS = (-90.0, 90.0)
 # The cupboard's inner faces the angled stroke keeps the wiper inside, less a margin:
 # side panels at |y| 0.291, back panel at x 1.617 (the straight stroke's head reaches
 # x 1.615 and |y| 0.271).
@@ -251,6 +265,79 @@ class AngledLane(BaseModel):
                     shift=float(shift),
                 )
         raise SkillFailed(f"angled stroke: no line at angle {angle:+.0f} keeps the wiper inside")
+
+    @staticmethod
+    def gather(
+        *, lane: float, angle: float, front_x: float, check_reach: bool = True
+    ) -> "AngledLane | None":
+        """The on-shelf gather stroke for `lane`, `angle` (see GATHER_BAND_X): from the
+        furthest-back head centre at most STROKE_START_X with the wiper inside the
+        cupboard, to the first of y = 0 and front_x + GATHER_STOP_BEHIND along the pull.
+        None if that leaves less than GATHER_MIN_STROKE (nothing to gather). The line is
+        never shifted: a gather that cannot reach in from the mouth along its own line
+        without the wiper crossing a side panel raises."""
+        d, n = AngledLane.axes(angle=angle)
+        cos_a, sin_a = -d[0], d[1]
+        if abs(angle) > GATHER_STEEP_DEG:
+            base = np.array([GATHER_BAND_X + GATHER_DEPTH_SCALE * lane, 0.0])
+        else:
+            base = np.array([GATHER_BAND_X, lane])
+        s = float((base[0] - STROKE_START_X) / cos_a) if cos_a > 1e-6 else -0.5
+        s = max(s, -0.5)
+        while s < 0.5 and not AngledLane.footprint_ok(
+            head=base + s * d, angle=angle, front_x=front_x
+        ):
+            s += 0.005
+        if s >= 0.5:
+            raise SkillFailed(f"gather: no start at angle {angle:+.0f} keeps the wiper inside")
+        stops = []
+        if cos_a > 1e-6:
+            stops.append(float((base[0] - (front_x + GATHER_STOP_BEHIND)) / cos_a))
+        if abs(sin_a) > 1e-6:
+            stops.append(float(-base[1] / sin_a))
+        stops = [t for t in stops if t > s + GATHER_MIN_STROKE]
+        if not stops:
+            return None
+        s_end = min(stops)
+        mouth_x = front_x - 0.12
+        if cos_a > 0.05:
+            s_mouth = float((base[0] - mouth_x) / cos_a)
+        elif check_reach:
+            raise SkillFailed(f"gather: no reach-in from the mouth at angle {angle:+.0f}")
+        else:
+            s_mouth = s_end
+        if check_reach and not all(
+            AngledLane.footprint_ok(head=base + t * d, angle=angle, front_x=front_x)
+            for t in np.arange(s, s_mouth + 1e-9, 0.01)
+        ):
+            raise SkillFailed(
+                f"gather: the reach-in at angle {angle:+.0f} crosses the cupboard's panels"
+            )
+        return AngledLane(
+            angle=angle,
+            direction=d,
+            normal=n,
+            mouth=base + s_mouth * d,
+            start=base + s * d,
+            end=base + s_end * d,
+            shift=0.0,
+        )
+
+
+GatherStroke = tuple[
+    Annotated[float, Field(ge=GATHER_LANE_BOUNDS[0], le=GATHER_LANE_BOUNDS[1])],
+    Annotated[float, Field(ge=GATHER_ANGLE_BOUNDS[0], le=GATHER_ANGLE_BOUNDS[1])],
+]
+
+
+class GatherSweepParams(BaseModel):
+    """`gather_sweep`'s parameters: each gather's [lane, angle], then the sweep's."""
+
+    model_config = ConfigDict(frozen=True)
+
+    gathers: list[GatherStroke]
+    sweep_lane: float = Field(ge=GATHER_LANE_BOUNDS[0], le=GATHER_LANE_BOUNDS[1])
+    sweep_angle: float = Field(ge=SWEEP_ANGLE_BOUNDS[0], le=SWEEP_ANGLE_BOUNDS[1])
 
 
 class SweepParams(BaseModel):
@@ -1390,6 +1477,10 @@ class ShelfSkills:
         lane = AngledLane.plan(cube_xy=cube_xy, offset=offset, angle=angle, front_x=self.front_x)
         if lane.shift:
             self.notes.append(f"{name}: line shifted {lane.shift:+.3f} m to stay inside")
+        return self.stroke_lane(lane=lane, name=name)
+
+    def stroke_lane(self, *, lane: AngledLane, name: str) -> AngledLane:
+        """`angled_stroke`'s motion for an already-planned `lane`."""
         stem = np.array([*lane.direction, 0.0])
         flat = self.board[CUBE_SHELF] + float(self.model.geom_size[self.head_geom][2])
         hover = flat + HOVER
@@ -1590,6 +1681,50 @@ class ShelfSkills:
             self.watch_wiper = False
         if not self.core.cube_in_box(cube):
             raise SkillFailed(f"sweep_shelf: {cube} is not in the box after the stroke")
+
+    def gather_sweep(
+        self, *, gathers: list[tuple[float, float]], sweep_lane: float, sweep_angle: float
+    ) -> None:
+        """GatherSweep: each gather [lane, angle] (`AngledLane.gather`, on the shelf,
+        auto-stopping) as a full angled stroke, then the sweep [lane, angle] off the
+        edge (`AngledLane.plan` on the line through (GATHER_BAND_X, lane)). Succeeds
+        only if every cube on the shelf at the start ends in the box."""
+        params = GatherSweepParams(gathers=gathers, sweep_lane=sweep_lane, sweep_angle=sweep_angle)
+        if self.in_hand is None:
+            raise SkillFailed("gather_sweep: the wiper is not in hand")
+        targets = self.shelf_cubes()
+        if not targets:
+            raise SkillFailed("gather_sweep: no cube on the shelf")
+        self.watch_wiper, self.wiper_unheld_steps = True, 0
+        try:
+            for i, (lane, angle) in enumerate(params.gathers):
+                self.phase = f"gather{i}_plan"
+                gather = AngledLane.gather(lane=lane, angle=angle, front_x=self.front_x)
+                name = f"gather{i}_l{lane:+.3f}_a{angle:+.0f}"
+                if gather is None:
+                    self.notes.append(f"{name}: empty, skipped")
+                    continue
+                self.stroke_lane(lane=gather, name=name)
+                fell = [c for c in targets if c not in self.shelf_cubes()]
+                self.notes.append(f"{name}: {len(fell)} cube(s) left the shelf")
+            self.phase = "sweep_plan"
+            self.angled_stroke(
+                cube_xy=[GATHER_BAND_X, params.sweep_lane],
+                offset=0.0,
+                angle=params.sweep_angle,
+                name=f"sweep_l{params.sweep_lane:+.3f}_a{params.sweep_angle:+.0f}",
+            )
+        except WiperLost as exc:
+            raise SkillFailed(f"gather_sweep [{self.phase}]: {exc}") from exc
+        except SkillFailed as exc:
+            raise SkillFailed(f"[{self.phase}] {exc}") from exc
+        finally:
+            self.watch_wiper = False
+        missed = [c for c in targets if not self.core.cube_in_box(c)]
+        if missed:
+            raise SkillFailed(
+                f"gather_sweep: {len(targets) - len(missed)}/{len(targets)} in the box"
+            )
 
     def return_wiper(self) -> None:
         """Put the held wiper back where it started on top of the cupboard, at the
