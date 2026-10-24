@@ -7,6 +7,7 @@ import pytest
 from hitl_pmp.environments.sweepoffshelf3d.scripted_skills import (
     GATHER_BAND_X,
     GATHER_STOP_BEHIND,
+    HEAD_HALF,
     AngledLane,
     GatherSweepParams,
     SkillFailed,
@@ -82,3 +83,27 @@ def test_params_bound_lanes_and_angles() -> None:
         GatherSweepParams(gathers=[(0.21, 0.0)], sweep_lane=0.0, sweep_angle=0.0)
     with pytest.raises(ValueError):
         GatherSweepParams(gathers=[(0.0, 0.0)], sweep_lane=0.0, sweep_angle=46.0)
+
+
+@pytest.mark.parametrize("angle", [-45.0, -20.0, 20.0, 45.0])
+def test_front_point_stop_keeps_the_whole_head_behind_the_edge_margin(*, angle: float) -> None:
+    lane = AngledLane.gather(
+        lane=-np.sign(angle) * 0.15, angle=angle, front_x=FRONT_X, stop="front"
+    )
+    assert lane is not None
+    d, n = lane.direction, lane.normal
+    corners = [
+        lane.end + u * HEAD_HALF[0] * d + v * HEAD_HALF[1] * n for u in (-1, 1) for v in (-1, 1)
+    ]
+    if np.isclose(min(c[0] for c in corners), FRONT_X + GATHER_STOP_BEHIND):
+        return
+    # Otherwise it stopped at the centre line first, with the head still behind the margin.
+    assert np.isclose(lane.end[1], 0.0, atol=1e-9)
+    assert min(c[0] for c in corners) > FRONT_X + GATHER_STOP_BEHIND
+
+
+def test_centre_stop_lets_an_angled_head_hang_past_the_margin() -> None:
+    lane = AngledLane.gather(lane=0.15, angle=-20.0, front_x=FRONT_X)
+    assert lane is not None
+    tip = lane.end[0] - HEAD_HALF[1] * abs(lane.normal[0]) - HEAD_HALF[0] * abs(lane.direction[0])
+    assert tip < FRONT_X + GATHER_STOP_BEHIND

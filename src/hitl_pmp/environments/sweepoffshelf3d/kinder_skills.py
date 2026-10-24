@@ -2132,11 +2132,18 @@ class KinderSkills:
         self.shelf.sweep_shelf(cube=cube, offset=offset, angle=angle)
 
     def gather_sweep(
-        self, *, gathers: list[tuple[float, float]], sweep_lane: float, sweep_angle: float
+        self,
+        *,
+        gathers: list[tuple[float, float]],
+        sweep_lane: float,
+        sweep_angle: float,
+        stop: str = "centre",
     ) -> None:
         if self.shelf.in_hand is None:
             raise SkillFailed("gather_sweep: the wiper is not in hand")
-        self.shelf.gather_sweep(gathers=gathers, sweep_lane=sweep_lane, sweep_angle=sweep_angle)
+        self.shelf.gather_sweep(
+            gathers=gathers, sweep_lane=sweep_lane, sweep_angle=sweep_angle, stop=stop
+        )
 
     def return_wiper(self) -> None:
         """`ShelfSkills.return_wiper`, except that once the wiper is back on its shelf

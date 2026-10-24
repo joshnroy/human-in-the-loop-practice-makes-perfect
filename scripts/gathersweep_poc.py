@@ -107,6 +107,7 @@ class Worker:
                 gathers=[tuple(g) for g in setting["gathers"]],
                 sweep_lane=setting["sweep_lane"],
                 sweep_angle=setting["sweep_angle"],
+                stop=setting.get("stop", "centre"),
             )
         except ControllerFailure as exc:
             error = str(exc)[:400]
@@ -223,7 +224,12 @@ class Geometry:
         fallen = [False] * len(pos)
         try:
             for lane, angle in setting["gathers"]:
-                g = AngledLane.gather(lane=lane, angle=angle, front_x=Geometry.FRONT_X)
+                g = AngledLane.gather(
+                    lane=lane,
+                    angle=angle,
+                    front_x=Geometry.FRONT_X,
+                    stop=setting.get("stop", "centre"),
+                )
                 if g is None:
                     continue
                 for i, c in enumerate(pos):

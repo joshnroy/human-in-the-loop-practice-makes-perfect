@@ -268,11 +268,17 @@ class AngledLane(BaseModel):
 
     @staticmethod
     def gather(
-        *, lane: float, angle: float, front_x: float, check_reach: bool = True
+        *,
+        lane: float,
+        angle: float,
+        front_x: float,
+        check_reach: bool = True,
+        stop: str = "centre",
     ) -> "AngledLane | None":
         """The on-shelf gather stroke for `lane`, `angle` (see GATHER_BAND_X): from the
         furthest-back head centre at most STROKE_START_X with the wiper inside the
-        cupboard, to the first of y = 0 and front_x + GATHER_STOP_BEHIND along the pull.
+        cupboard, to the first of y = 0 and front_x + GATHER_STOP_BEHIND along the pull
+        (for the head centre, or with `stop="front"` for its front-most corner).
         None if that leaves less than GATHER_MIN_STROKE (nothing to gather). The line is
         never shifted: a gather that cannot reach in from the mouth along its own line
         without the wiper crossing a side panel raises."""
@@ -292,7 +298,13 @@ class AngledLane(BaseModel):
             raise SkillFailed(f"gather: no start at angle {angle:+.0f} keeps the wiper inside")
         stops = []
         if cos_a > 1e-6:
-            stops.append(float((base[0] - (front_x + GATHER_STOP_BEHIND)) / cos_a))
+            # "centre" (as specified): the head centre stops at the margin, so a turned
+            # head's leading end hangs up to HEAD_HALF[1] sin|a| past it. "front": the
+            # head's front-most corner stops there instead.
+            reach = 0.0
+            if stop == "front":
+                reach = HEAD_HALF[1] * abs(sin_a) + HEAD_HALF[0] * cos_a
+            stops.append(float((base[0] - (front_x + GATHER_STOP_BEHIND + reach)) / cos_a))
         if abs(sin_a) > 1e-6:
             stops.append(float(-base[1] / sin_a))
         stops = [t for t in stops if t > s + GATHER_MIN_STROKE]
@@ -1683,7 +1695,12 @@ class ShelfSkills:
             raise SkillFailed(f"sweep_shelf: {cube} is not in the box after the stroke")
 
     def gather_sweep(
-        self, *, gathers: list[tuple[float, float]], sweep_lane: float, sweep_angle: float
+        self,
+        *,
+        gathers: list[tuple[float, float]],
+        sweep_lane: float,
+        sweep_angle: float,
+        stop: str = "centre",
     ) -> None:
         """GatherSweep: each gather [lane, angle] (`AngledLane.gather`, on the shelf,
         auto-stopping) as a full angled stroke, then the sweep [lane, angle] off the
@@ -1699,7 +1716,7 @@ class ShelfSkills:
         try:
             for i, (lane, angle) in enumerate(params.gathers):
                 self.phase = f"gather{i}_plan"
-                gather = AngledLane.gather(lane=lane, angle=angle, front_x=self.front_x)
+                gather = AngledLane.gather(lane=lane, angle=angle, front_x=self.front_x, stop=stop)
                 name = f"gather{i}_l{lane:+.3f}_a{angle:+.0f}"
                 if gather is None:
                     self.notes.append(f"{name}: empty, skipped")
