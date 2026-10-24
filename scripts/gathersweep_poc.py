@@ -50,8 +50,12 @@ class Layouts:
         env = SweepOffShelf3DEnvironment(scene_bg=True)
         pick = np.array([float(SKILL_IDS["PickWiper"]), 0.0, 0.0, 0.0])
         states = []
-        # The first reset builds the scene; narrowing before it is lost (seen: b-s0-l0).
+        # The first `reset_cubes` in a process ignores a narrowed region (measured: rng
+        # 20000 poured to |y| 0.229 first, 0.143 the second time), so pour once, unused.
         env.reset_to_seed(seed=SEEDS[0])
+        if config == "b":
+            Layouts.narrow(env=env, half_y=B_HALF_Y)
+            env.backend().reset_cubes()
         for seed in SEEDS:
             for layout in range(LAYOUTS):
                 env.reset_to_seed(seed=seed)
