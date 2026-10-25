@@ -130,6 +130,9 @@ GATHER_DEPTH_SCALE = 0.35
 GATHER_MIN_STROKE = 0.02
 GATHER_LANE_BOUNDS = (-0.20, 0.20)
 GATHER_ANGLE_BOUNDS = (-90.0, 90.0)
+# The gather's turn at hover is checked against the panels, and commanded, in steps of
+# this many degrees.
+TURN_STEP_DEG = 5.0
 # The cupboard's inner faces the angled stroke keeps the wiper inside, less a margin:
 # side panels at |y| 0.291, back panel at x 1.617 (the straight stroke's head reaches
 # x 1.615 and |y| 0.271).
@@ -203,6 +206,9 @@ class AngledLane(BaseModel):
     start: np.ndarray
     end: np.ndarray
     shift: float
+    # A gather reached straight in and turned at hover (`gather(reach="turn")`): the
+    # head centre where it turns; `mouth` is then straight out in front of it.
+    turn: np.ndarray | None = None
 
     @staticmethod
     def axes(*, angle: float) -> tuple[np.ndarray, np.ndarray]:
@@ -273,15 +279,22 @@ class AngledLane(BaseModel):
         angle: float,
         front_x: float,
         check_reach: bool = True,
-        stop: str = "centre",
+        stop: str = "front",
+        reach: str = "turn",
     ) -> "AngledLane | None":
         """The on-shelf gather stroke for `lane`, `angle` (see GATHER_BAND_X): from the
         furthest-back head centre at most STROKE_START_X with the wiper inside the
         cupboard, to the first of y = 0 and front_x + GATHER_STOP_BEHIND along the pull
         (for the head centre, or with `stop="front"` for its front-most corner).
         None if that leaves less than GATHER_MIN_STROKE (nothing to gather). The line is
-        never shifted: a gather that cannot reach in from the mouth along its own line
-        without the wiper crossing a side panel raises."""
+        never shifted.
+
+        `reach="turn"` (default): the head comes straight in (at angle 0, the straight
+        stroke's reach-in) from the mouth to the turn point -- the first point along the
+        stroke from its start where that reach-in and a turn at hover from 0 to `angle`
+        keep the wiper inside -- turns there, and goes back along the line to the start
+        at hover. `reach="line"`: in from the mouth along the stroke's own line, as the
+        sweep does. Either raises if no such reach-in keeps the wiper inside."""
         d, n = AngledLane.axes(angle=angle)
         cos_a, sin_a = -d[0], d[1]
         if abs(angle) > GATHER_STEEP_DEG:
@@ -301,10 +314,10 @@ class AngledLane(BaseModel):
             # "centre" (as specified): the head centre stops at the margin, so a turned
             # head's leading end hangs up to HEAD_HALF[1] sin|a| past it. "front": the
             # head's front-most corner stops there instead.
-            reach = 0.0
+            overhang = 0.0
             if stop == "front":
-                reach = HEAD_HALF[1] * abs(sin_a) + HEAD_HALF[0] * cos_a
-            stops.append(float((base[0] - (front_x + GATHER_STOP_BEHIND + reach)) / cos_a))
+                overhang = HEAD_HALF[1] * abs(sin_a) + HEAD_HALF[0] * cos_a
+            stops.append(float((base[0] - (front_x + GATHER_STOP_BEHIND + overhang)) / cos_a))
         if abs(sin_a) > 1e-6:
             stops.append(float(-base[1] / sin_a))
         stops = [t for t in stops if t > s + GATHER_MIN_STROKE]
@@ -312,6 +325,20 @@ class AngledLane(BaseModel):
             return None
         s_end = min(stops)
         mouth_x = front_x - 0.12
+        if reach == "turn" and check_reach:
+            turn = AngledLane.turn_point(
+                base=base, d=d, angle=angle, s_start=s, s_end=s_end, front_x=front_x
+            )
+            return AngledLane(
+                angle=angle,
+                direction=d,
+                normal=n,
+                mouth=np.array([mouth_x, turn[1]]),
+                start=base + s * d,
+                end=base + s_end * d,
+                shift=0.0,
+                turn=turn,
+            )
         if cos_a > 0.05:
             s_mouth = float((base[0] - mouth_x) / cos_a)
         elif check_reach:
@@ -334,6 +361,32 @@ class AngledLane(BaseModel):
             end=base + s_end * d,
             shift=0.0,
         )
+
+    @staticmethod
+    def turn_point(
+        *,
+        base: np.ndarray,
+        d: np.ndarray,
+        angle: float,
+        s_start: float,
+        s_end: float,
+        front_x: float,
+    ) -> np.ndarray:
+        """First head centre on the gather line, from its start, where the straight
+        reach-in from the mouth and the turn at hover from 0 to `angle` (every
+        TURN_STEP_DEG) keep the wiper inside."""
+        mouth_x = front_x - 0.12
+        turns = np.linspace(0.0, angle, max(2, int(np.ceil(abs(angle) / TURN_STEP_DEG)) + 1))
+        for t in np.arange(s_start, s_end + 1e-9, 0.005):
+            p = base + t * d
+            if not all(AngledLane.footprint_ok(head=p, angle=a, front_x=front_x) for a in turns):
+                continue
+            if all(
+                AngledLane.footprint_ok(head=np.array([x, p[1]]), angle=0.0, front_x=front_x)
+                for x in np.arange(mouth_x, p[0] + 1e-9, 0.01)
+            ):
+                return p
+        raise SkillFailed(f"gather: no point on the line to turn to {angle:+.0f} at hover")
 
 
 GatherStroke = tuple[
@@ -1441,27 +1494,26 @@ class ShelfSkills:
     def angled_base(self, *, lane: AngledLane, low: float, hover: float) -> np.ndarray:
         """First base pose (`angled_base_options`) from which the hand, the base
         following the head, reaches every point of the hover reach-in and the lowered
-        stroke on one IK branch; raises if none does."""
+        stroke on one IK branch (`approach_route`); raises if none does."""
         assert self.in_hand is not None
         in_hand = self.in_hand
         stem = np.array([*lane.direction, 0.0])
 
-        def hand(*, xy: np.ndarray, z: float) -> np.ndarray:
-            return self.wiper_target(head=[xy[0], xy[1], z], stem=stem) @ np.linalg.inv(in_hand)
+        def hand(*, xy: np.ndarray, z: float, along: np.ndarray) -> np.ndarray:
+            return self.wiper_target(head=[xy[0], xy[1], z], stem=along) @ np.linalg.inv(in_hand)
 
-        start = hand(xy=lane.start, z=low)
-        checks = [(lane.mouth, hover)]
-        checks += [(p, hover) for p in self.segment(a=lane.mouth, b=lane.start, step=0.05)]
-        checks += [(p, low) for p in self.segment(a=lane.start, b=lane.end, step=0.03)]
+        start = hand(xy=lane.start, z=low, along=stem)
+        checks = [(xy, hover, along, at) for xy, along, at in self.approach_route(lane=lane)]
+        checks += [(p, low, stem, p) for p in self.segment(a=lane.start, b=lane.end, step=0.03)]
         reached = 0
         for base0 in self.angled_base_options(hand=start[:3, 3], lane=lane):
             if self.arm_clear(target=start, base=base0) is None:
                 continue
             reached += 1
             q = None
-            for xy, z in checks:
-                b = self.follow_base(base0=base0, head0=lane.start, head=xy)
-                q = self.arm_clear(target=hand(xy=xy, z=z), base=b, seed=q)
+            for xy, z, along, at in checks:
+                b = self.follow_base(base0=base0, head0=lane.start, head=at)
+                q = self.arm_clear(target=hand(xy=xy, z=z, along=along), base=b, seed=q)
                 if q is None:
                     break
             else:
@@ -1472,6 +1524,35 @@ class ShelfSkills:
             f"angled stroke: no base reaches the whole stroke at angle {lane.angle:+.0f} "
             f"({reached} bases reached its start)"
         )
+
+    def approach_route(
+        self, *, lane: AngledLane
+    ) -> list[tuple[np.ndarray, np.ndarray, np.ndarray]]:
+        """The hover route from the mouth to the stroke start as (head xy, stem, point
+        the base follows). Along the line for a sweep. For a gather with a turn point:
+        straight in at the straight stroke's stem, the turn there every TURN_STEP_DEG
+        with the base held, then back along the line to the start."""
+        stem = np.array([*lane.direction, 0.0])
+        if lane.turn is None:
+            return [(lane.mouth, stem, lane.mouth)] + [
+                (p, stem, p) for p in self.segment(a=lane.mouth, b=lane.start, step=0.05)
+            ]
+        straight = np.array([-1.0, 0.0, 0.0])
+        route = [(lane.mouth, straight, lane.mouth)]
+        route += [(p, straight, p) for p in self.segment(a=lane.mouth, b=lane.turn, step=0.05)]
+        route += [
+            (lane.turn, np.array([*AngledLane.axes(angle=t)[0], 0.0]), lane.turn)
+            for t in self.turn_steps(angle=lane.angle)
+        ]
+        if float(np.linalg.norm(lane.turn - lane.start)) > 1e-6:
+            route += [(p, stem, p) for p in self.segment(a=lane.turn, b=lane.start, step=0.05)]
+        return route
+
+    @staticmethod
+    def turn_steps(*, angle: float) -> list[float]:
+        """Angles from 0 (excluded) to `angle` (included), at most TURN_STEP_DEG apart."""
+        count = max(1, int(np.ceil(abs(angle) / TURN_STEP_DEG)))
+        return [float(t) for t in np.linspace(0.0, angle, count + 1)[1:]]
 
     def wiper_along(self, *, head: Any, stem: Any, base: np.ndarray, label: str) -> None:
         """Base to `base` (if it moved), then the head to `head`, handle along `stem`."""
@@ -1491,9 +1572,13 @@ class ShelfSkills:
             self.notes.append(f"{name}: line shifted {lane.shift:+.3f} m to stay inside")
         return self.stroke_lane(lane=lane, name=name)
 
-    def stroke_lane(self, *, lane: AngledLane, name: str) -> AngledLane:
-        """`angled_stroke`'s motion for an already-planned `lane`."""
+    def stroke_lane(self, *, lane: AngledLane, name: str, reseat: bool = True) -> AngledLane:
+        """`angled_stroke`'s motion for an already-planned `lane`. A gather with a turn
+        point goes in straight and turns at hover (`approach_route`), and comes back
+        out the same way. `reseat=False` leaves a wiper that turned in the grasp as it
+        is (the next stroke plans from the measured grasp)."""
         stem = np.array([*lane.direction, 0.0])
+        mouth_stem = stem if lane.turn is None else np.array([-1.0, 0.0, 0.0])
         flat = self.board[CUBE_SHELF] + float(self.model.geom_size[self.head_geom][2])
         hover = flat + HOVER
         low = flat + SWEEP_HEIGHT - PULL_PRESS
@@ -1506,13 +1591,19 @@ class ShelfSkills:
         self.move_base(target=mouth_base, label=f"{name}_base")
         if self.head_over_cupboard():
             head_z = float(self.data.geom_xpos[self.head_geom][2])
-            self.move_wiper(head=[*lane.mouth, head_z], stem=stem, label=f"{name}_to_mouth")
-        self.move_wiper(head=[*lane.mouth, hover + 0.12], stem=stem, label=f"{name}_above_box")
-        self.move_wiper(head=[*lane.mouth, hover], stem=stem, label=f"{name}_mouth")
+            self.move_wiper(head=[*lane.mouth, head_z], stem=mouth_stem, label=f"{name}_to_mouth")
+        self.move_wiper(
+            head=[*lane.mouth, hover + 0.12], stem=mouth_stem, label=f"{name}_above_box"
+        )
+        self.move_wiper(head=[*lane.mouth, hover], stem=mouth_stem, label=f"{name}_mouth")
         self.recalibrate_grasp()
-        for xy in self.segment(a=lane.mouth, b=lane.start, step=0.05):
-            b = self.follow_base(base0=base0, head0=lane.start, head=xy)
-            self.wiper_along(head=[*xy, hover], stem=stem, base=b, label=f"{name}_reach_in")
+        for xy, along, at in self.approach_route(lane=lane)[1:]:
+            turning = (
+                lane.turn is not None and np.allclose(at, lane.turn) and np.allclose(xy, lane.turn)
+            )
+            self.phase = "turn" if turning else "approach"
+            b = self.follow_base(base0=base0, head0=lane.start, head=at)
+            self.wiper_along(head=[*xy, hover], stem=along, base=b, label=f"{name}_reach_in")
         self.recalibrate_grasp()
         self.phase = "lower"
         for _ in range(LOWER_STEPS):
@@ -1546,6 +1637,8 @@ class ShelfSkills:
         # the straight stroke uses and, if the wiper turned in the grasp, forward to the
         # straight stroke's end to reseat from there.
         self.recalibrate_grasp()
+        if lane.turn is not None:
+            self.turn_back_out(lane=lane, base0=base0, hover=hover, name=name)
         self.phase = "withdraw"
         here = self.data.geom_xpos[self.head_geom][:2].copy()
         base_here = self.data.qpos[self.ba].copy()
@@ -1564,7 +1657,10 @@ class ShelfSkills:
         head = self.data.geom_xpos[self.head_geom][:2].copy()
         lane_y = float(np.clip(head[1], -STROKE_LIMIT, STROKE_LIMIT))
         self.slide_base(dx=0.0, dy=lane_y - float(head[1]), label=f"{name}_to_lane")
-        if self.slip_deg > RESEAT_TURN_DEG:
+        if self.slip_deg > RESEAT_TURN_DEG and not reseat:
+            self.notes.append(f"{name}: reseat deferred at {self.slip_deg:.1f} deg in the grasp")
+            self.recalibrate_grasp()
+        elif self.slip_deg > RESEAT_TURN_DEG:
             self.phase = "reseat"
             head = self.data.geom_xpos[self.head_geom][:2].copy()
             self.slide_base(dx=STROKE_END_X - float(head[0]), dy=0.0, label=f"{name}_reseat_from")
@@ -1577,6 +1673,33 @@ class ShelfSkills:
         self.hold(count=15, label="settle")
         self.notes.append(f"{name}: {self.counts()['in_box']}/5 in box after the stroke")
         return lane
+
+    def turn_back_out(
+        self, *, lane: AngledLane, base0: np.ndarray, hover: float, name: str
+    ) -> None:
+        """The turned gather's way out, its way in reversed: at hover back along the
+        line to the turn point, turn back to the straight stem there (base held), and
+        straight out to the mouth. The withdraw that follows is then a no-op."""
+        assert lane.turn is not None
+        stem = np.array([*lane.direction, 0.0])
+        here = self.data.geom_xpos[self.head_geom][:2].copy()
+        self.phase = "withdraw"
+        for xy in self.segment(a=here, b=lane.turn, step=0.05):
+            b = self.follow_base(base0=base0, head0=lane.start, head=xy)
+            self.wiper_along(head=[*xy, hover], stem=stem, base=b, label=f"{name}_back")
+        self.phase = "turn"
+        b = self.follow_base(base0=base0, head0=lane.start, head=lane.turn)
+        for t in reversed([0.0, *self.turn_steps(angle=lane.angle)[:-1]]):
+            along = np.array([*AngledLane.axes(angle=t)[0], 0.0])
+            self.wiper_along(
+                head=[*lane.turn, hover], stem=along, base=b, label=f"{name}_unturn_hover"
+            )
+        self.phase = "withdraw"
+        straight = np.array([-1.0, 0.0, 0.0])
+        for xy in self.segment(a=lane.turn, b=lane.mouth, step=0.05):
+            b = self.follow_base(base0=base0, head0=lane.start, head=xy)
+            self.wiper_along(head=[*xy, hover], stem=straight, base=b, label=f"{name}_out_straight")
+        self.recalibrate_grasp()
 
     def angled_pull(self, *, lane: AngledLane, base0: np.ndarray, label: str) -> None:
         """Pull the lowered head from `lane.start` to `lane.end` at SWEEP_SPEED,
@@ -1700,12 +1823,18 @@ class ShelfSkills:
         gathers: list[tuple[float, float]],
         sweep_lane: float,
         sweep_angle: float,
-        stop: str = "centre",
+        stop: str = "front",
+        reach: str = "turn",
+        defer_reseat: bool = True,
     ) -> None:
         """GatherSweep: each gather [lane, angle] (`AngledLane.gather`, on the shelf,
         auto-stopping) as a full angled stroke, then the sweep [lane, angle] off the
         edge (`AngledLane.plan` on the line through (GATHER_BAND_X, lane)). Succeeds
-        only if every cube on the shelf at the start ends in the box."""
+        only if every cube on the shelf at the start ends in the box. Defaults: a gather
+        stops on its head's front-most corner (`stop`), reaches in straight and turns
+        at hover (`reach`), and defers a reseat to the sweep's tail (`defer_reseat`):
+        right after a gather the cubes it gathered usually cover every bare strip the
+        reseat lays the wiper on."""
         params = GatherSweepParams(gathers=gathers, sweep_lane=sweep_lane, sweep_angle=sweep_angle)
         if self.in_hand is None:
             raise SkillFailed("gather_sweep: the wiper is not in hand")
@@ -1716,12 +1845,14 @@ class ShelfSkills:
         try:
             for i, (lane, angle) in enumerate(params.gathers):
                 self.phase = f"gather{i}_plan"
-                gather = AngledLane.gather(lane=lane, angle=angle, front_x=self.front_x, stop=stop)
+                gather = AngledLane.gather(
+                    lane=lane, angle=angle, front_x=self.front_x, stop=stop, reach=reach
+                )
                 name = f"gather{i}_l{lane:+.3f}_a{angle:+.0f}"
                 if gather is None:
                     self.notes.append(f"{name}: empty, skipped")
                     continue
-                self.stroke_lane(lane=gather, name=name)
+                self.stroke_lane(lane=gather, name=name, reseat=not defer_reseat)
                 fell = [c for c in targets if c not in self.shelf_cubes()]
                 self.notes.append(f"{name}: {len(fell)} cube(s) left the shelf")
             self.phase = "sweep_plan"

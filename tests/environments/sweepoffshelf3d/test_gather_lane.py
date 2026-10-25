@@ -21,7 +21,8 @@ def test_line_crosses_the_band_middle_at_the_lane() -> None:
     assert lane is not None
     d, n = lane.direction, lane.normal
     band = np.array([GATHER_BAND_X, 0.12])
-    for p in (lane.start, lane.end, lane.mouth):
+    assert lane.turn is not None
+    for p in (lane.start, lane.end, lane.turn):
         assert np.isclose((p - band) @ n, 0.0)
     assert lane.shift == 0.0
     assert (lane.end - lane.start) @ d > 0.0
@@ -29,21 +30,21 @@ def test_line_crosses_the_band_middle_at_the_lane() -> None:
 
 def test_stops_at_the_centre_line_when_it_comes_first() -> None:
     # From the +y side, pulling toward -y at a steep-ish angle: y = 0 comes first.
-    lane = AngledLane.gather(lane=0.05, angle=-45.0, front_x=FRONT_X)
+    lane = AngledLane.gather(lane=0.05, angle=-45.0, front_x=FRONT_X, stop="centre")
     assert lane is not None
     assert np.isclose(lane.end[1], 0.0, atol=1e-9)
     assert lane.end[0] > FRONT_X + GATHER_STOP_BEHIND
 
 
 def test_stops_behind_the_front_edge_when_that_comes_first() -> None:
-    lane = AngledLane.gather(lane=0.15, angle=-10.0, front_x=FRONT_X)
+    lane = AngledLane.gather(lane=0.15, angle=-10.0, front_x=FRONT_X, stop="centre")
     assert lane is not None
     assert np.isclose(lane.end[0], FRONT_X + GATHER_STOP_BEHIND)
     assert lane.end[1] > 0.0
 
 
 def test_moving_away_from_the_centre_line_stops_at_the_front_edge() -> None:
-    lane = AngledLane.gather(lane=0.05, angle=20.0, front_x=FRONT_X)
+    lane = AngledLane.gather(lane=0.05, angle=20.0, front_x=FRONT_X, stop="centre")
     assert lane is not None
     assert np.isclose(lane.end[0], FRONT_X + GATHER_STOP_BEHIND)
 
@@ -72,9 +73,38 @@ def test_steep_angle_lane_sets_depth_through_the_centre_line() -> None:
     assert xs[1] > xs[0]
 
 
-def test_sideways_gather_has_no_reach_in_inside_the_cupboard() -> None:
+def test_sideways_gather_has_no_line_reach_in_inside_the_cupboard() -> None:
     with pytest.raises(SkillFailed):
-        AngledLane.gather(lane=0.0, angle=90.0, front_x=FRONT_X)
+        AngledLane.gather(lane=0.0, angle=90.0, front_x=FRONT_X, reach="line")
+
+
+@pytest.mark.parametrize(("angle", "lane"), [(45.0, -0.15), (60.0, -0.2), (75.0, 0.0), (90.0, 0.0)])
+@pytest.mark.parametrize("sign", [1.0, -1.0])
+def test_turn_reach_enters_straight_then_turns_inside(
+    *, angle: float, lane: float, sign: float
+) -> None:
+    a = sign * angle
+    plan = AngledLane.gather(lane=sign * lane if abs(a) <= 60 else lane, angle=a, front_x=FRONT_X)
+    assert plan is not None and plan.turn is not None
+    turn = plan.turn
+    # Straight in at the straight stroke's angle, from the mouth to the turn point.
+    np.testing.assert_allclose(plan.mouth, [FRONT_X - 0.12, turn[1]])
+    for x in np.arange(plan.mouth[0], turn[0] + 1e-9, 0.01):
+        assert AngledLane.footprint_ok(head=np.array([x, turn[1]]), angle=0.0, front_x=FRONT_X)
+    # The turn at hover keeps the wiper inside at every intermediate angle.
+    for t in np.linspace(0.0, a, 19):
+        assert AngledLane.footprint_ok(head=turn, angle=t, front_x=FRONT_X)
+    # The turn point is on the gather line between start and end.
+    d = plan.direction
+    assert -1e-9 <= (turn - plan.start) @ d <= (plan.end - plan.start) @ d + 1e-9
+    assert (plan.end - plan.start) @ d > 0.0
+
+
+def test_default_stop_is_the_front_corner() -> None:
+    front = AngledLane.gather(lane=0.15, angle=-20.0, front_x=FRONT_X)
+    centre = AngledLane.gather(lane=0.15, angle=-20.0, front_x=FRONT_X, stop="centre")
+    assert front is not None and centre is not None
+    assert front.end[0] > centre.end[0]
 
 
 def test_params_bound_lanes_and_angles() -> None:
@@ -103,7 +133,7 @@ def test_front_point_stop_keeps_the_whole_head_behind_the_edge_margin(*, angle: 
 
 
 def test_centre_stop_lets_an_angled_head_hang_past_the_margin() -> None:
-    lane = AngledLane.gather(lane=0.15, angle=-20.0, front_x=FRONT_X)
+    lane = AngledLane.gather(lane=0.15, angle=-20.0, front_x=FRONT_X, stop="centre")
     assert lane is not None
     tip = lane.end[0] - HEAD_HALF[1] * abs(lane.normal[0]) - HEAD_HALF[0] * abs(lane.direction[0])
     assert tip < FRONT_X + GATHER_STOP_BEHIND

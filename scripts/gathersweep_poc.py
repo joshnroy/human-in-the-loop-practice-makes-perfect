@@ -111,7 +111,9 @@ class Worker:
                 gathers=[tuple(g) for g in setting["gathers"]],
                 sweep_lane=setting["sweep_lane"],
                 sweep_angle=setting["sweep_angle"],
-                stop=setting.get("stop", "centre"),
+                stop=setting.get("stop", "front"),
+                reach=setting.get("reach", "turn"),
+                defer_reseat=setting.get("defer_reseat", True),
             )
         except ControllerFailure as exc:
             error = str(exc)[:400]
@@ -232,7 +234,8 @@ class Geometry:
                     lane=lane,
                     angle=angle,
                     front_x=Geometry.FRONT_X,
-                    stop=setting.get("stop", "centre"),
+                    stop=setting.get("stop", "front"),
+                    reach=setting.get("reach", "turn"),
                 )
                 if g is None:
                     continue

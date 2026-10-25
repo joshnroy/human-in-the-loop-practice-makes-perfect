@@ -85,7 +85,9 @@ class SweepOffShelf3DControllers(BaseModel):
         gathers: list[tuple[float, float]],
         sweep_lane: float,
         sweep_angle: float,
-        stop: str = "centre",
+        stop: str = "front",
+        reach: str = "turn",
+        defer_reseat: bool = True,
     ) -> None:
         self._run(
             skill="gather_sweep",
@@ -93,6 +95,8 @@ class SweepOffShelf3DControllers(BaseModel):
             sweep_lane=sweep_lane,
             sweep_angle=sweep_angle,
             stop=stop,
+            reach=reach,
+            defer_reseat=defer_reseat,
         )
 
     def return_wiper(self) -> None:
