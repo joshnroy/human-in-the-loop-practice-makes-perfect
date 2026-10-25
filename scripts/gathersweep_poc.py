@@ -113,7 +113,7 @@ class Worker:
                 sweep_angle=setting["sweep_angle"],
                 stop=setting.get("stop", "front"),
                 reach=setting.get("reach", "turn"),
-                defer_reseat=setting.get("defer_reseat", True),
+                defer_reseat=setting.get("defer_reseat", False),
             )
         except ControllerFailure as exc:
             error = str(exc)[:400]

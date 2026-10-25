@@ -1825,16 +1825,17 @@ class ShelfSkills:
         sweep_angle: float,
         stop: str = "front",
         reach: str = "turn",
-        defer_reseat: bool = True,
+        defer_reseat: bool = False,
     ) -> None:
         """GatherSweep: each gather [lane, angle] (`AngledLane.gather`, on the shelf,
         auto-stopping) as a full angled stroke, then the sweep [lane, angle] off the
         edge (`AngledLane.plan` on the line through (GATHER_BAND_X, lane)). Succeeds
         only if every cube on the shelf at the start ends in the box. Defaults: a gather
         stops on its head's front-most corner (`stop`), reaches in straight and turns
-        at hover (`reach`), and defers a reseat to the sweep's tail (`defer_reseat`):
-        right after a gather the cubes it gathered usually cover every bare strip the
-        reseat lays the wiper on."""
+        at hover (`reach`), and reseats after every stroke. `defer_reseat=True` skips
+        the reseat after a gather (its cubes often cover every bare strip), but the
+        sweep then often cannot be planned with the turned grasp: on 150 paired
+        settings reseat failures fell 24 -> 8 and sweep plan_base failures rose 0 -> 32."""
         params = GatherSweepParams(gathers=gathers, sweep_lane=sweep_lane, sweep_angle=sweep_angle)
         if self.in_hand is None:
             raise SkillFailed("gather_sweep: the wiper is not in hand")

@@ -87,7 +87,7 @@ class SweepOffShelf3DControllers(BaseModel):
         sweep_angle: float,
         stop: str = "front",
         reach: str = "turn",
-        defer_reseat: bool = True,
+        defer_reseat: bool = False,
     ) -> None:
         self._run(
             skill="gather_sweep",

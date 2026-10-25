@@ -2139,7 +2139,7 @@ class KinderSkills:
         sweep_angle: float,
         stop: str = "front",
         reach: str = "turn",
-        defer_reseat: bool = True,
+        defer_reseat: bool = False,
     ) -> None:
         if self.shelf.in_hand is None:
             raise SkillFailed("gather_sweep: the wiper is not in hand")
