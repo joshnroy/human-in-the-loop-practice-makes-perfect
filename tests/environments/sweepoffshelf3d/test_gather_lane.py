@@ -137,3 +137,24 @@ def test_centre_stop_lets_an_angled_head_hang_past_the_margin() -> None:
     assert lane is not None
     tip = lane.end[0] - HEAD_HALF[1] * abs(lane.normal[0]) - HEAD_HALF[0] * abs(lane.direction[0])
     assert tip < FRONT_X + GATHER_STOP_BEHIND
+
+
+@pytest.mark.parametrize(
+    ("angle", "lane"), [(-17.0, -0.02), (30.0, -0.1), (60.0, -0.2), (90.0, 0.0)]
+)
+def test_turn_reach_exits_by_turning_back_nearest_the_end(*, angle: float, lane: float) -> None:
+    plan = AngledLane.gather(lane=lane, angle=angle, front_x=FRONT_X)
+    assert plan is not None and plan.exit is not None
+    d = plan.direction
+    # On the line, between start and end, as near the end as the turn back allows.
+    assert -1e-9 <= (plan.exit - plan.start) @ d <= (plan.end - plan.start) @ d + 1e-9
+    for t in np.linspace(0.0, angle, 19):
+        assert AngledLane.footprint_ok(head=plan.exit, angle=t, front_x=FRONT_X)
+    for x in np.arange(FRONT_X - 0.12, plan.exit[0] + 1e-9, 0.01):
+        assert AngledLane.footprint_ok(head=np.array([x, plan.exit[1]]), angle=0.0, front_x=FRONT_X)
+
+
+def test_exit_is_the_end_when_the_turn_back_fits_there() -> None:
+    plan = AngledLane.gather(lane=-0.02, angle=-17.0, front_x=FRONT_X)
+    assert plan is not None and plan.exit is not None
+    np.testing.assert_allclose(plan.exit, plan.end)

@@ -209,6 +209,8 @@ class AngledLane(BaseModel):
     # A gather reached straight in and turned at hover (`gather(reach="turn")`): the
     # head centre where it turns; `mouth` is then straight out in front of it.
     turn: np.ndarray | None = None
+    # ... and where it turns back to come out: the last such point before the end.
+    exit: np.ndarray | None = None
 
     @staticmethod
     def axes(*, angle: float) -> tuple[np.ndarray, np.ndarray]:
@@ -329,6 +331,9 @@ class AngledLane(BaseModel):
             turn = AngledLane.turn_point(
                 base=base, d=d, angle=angle, s_start=s, s_end=s_end, front_x=front_x
             )
+            exit_point = AngledLane.turn_point(
+                base=base, d=d, angle=angle, s_start=s, s_end=s_end, front_x=front_x, last=True
+            )
             return AngledLane(
                 angle=angle,
                 direction=d,
@@ -338,6 +343,7 @@ class AngledLane(BaseModel):
                 end=base + s_end * d,
                 shift=0.0,
                 turn=turn,
+                exit=exit_point,
             )
         if cos_a > 0.05:
             s_mouth = float((base[0] - mouth_x) / cos_a)
@@ -371,13 +377,15 @@ class AngledLane(BaseModel):
         s_start: float,
         s_end: float,
         front_x: float,
+        last: bool = False,
     ) -> np.ndarray:
-        """First head centre on the gather line, from its start, where the straight
-        reach-in from the mouth and the turn at hover from 0 to `angle` (every
-        TURN_STEP_DEG) keep the wiper inside."""
+        """First head centre on the gather line, from its start (from its end if
+        `last`), where the straight reach-in from the mouth and the turn at hover from 0
+        to `angle` (every TURN_STEP_DEG) keep the wiper inside."""
         mouth_x = front_x - 0.12
         turns = np.linspace(0.0, angle, max(2, int(np.ceil(abs(angle) / TURN_STEP_DEG)) + 1))
-        for t in np.arange(s_start, s_end + 1e-9, 0.005):
+        along = list(np.arange(s_start, s_end, 0.005)) + [s_end]
+        for t in reversed(along) if last else along:
             p = base + t * d
             if not all(AngledLane.footprint_ok(head=p, angle=a, front_x=front_x) for a in turns):
                 continue
@@ -1505,6 +1513,9 @@ class ShelfSkills:
         start = hand(xy=lane.start, z=low, along=stem)
         checks = [(xy, hover, along, at) for xy, along, at in self.approach_route(lane=lane)]
         checks += [(p, low, stem, p) for p in self.segment(a=lane.start, b=lane.end, step=0.03)]
+        if lane.turn is not None:
+            checks += [(lane.end, hover, stem, lane.end)]
+            checks += [(xy, hover, along, at) for xy, along, at in self.exit_route(lane=lane)]
         reached = 0
         for base0 in self.angled_base_options(hand=start[:3, 3], lane=lane):
             if self.arm_clear(target=start, base=base0) is None:
@@ -1546,6 +1557,24 @@ class ShelfSkills:
         ]
         if float(np.linalg.norm(lane.turn - lane.start)) > 1e-6:
             route += [(p, stem, p) for p in self.segment(a=lane.turn, b=lane.start, step=0.05)]
+        return route
+
+    def exit_route(self, *, lane: AngledLane) -> list[tuple[np.ndarray, np.ndarray, np.ndarray]]:
+        """The turned gather's hover route out, after the lift at the end: back along
+        the line to the exit point (if it is not the end), the turn back to the straight
+        stem there every TURN_STEP_DEG, and straight out to the mouth."""
+        assert lane.turn is not None and lane.exit is not None
+        stem = np.array([*lane.direction, 0.0])
+        straight = np.array([-1.0, 0.0, 0.0])
+        route = []
+        if float(np.linalg.norm(lane.exit - lane.end)) > 1e-6:
+            route += [(p, stem, p) for p in self.segment(a=lane.end, b=lane.exit, step=0.05)]
+        route += [
+            (lane.exit, np.array([*AngledLane.axes(angle=t)[0], 0.0]), lane.exit)
+            for t in reversed([0.0, *self.turn_steps(angle=lane.angle)[:-1]])
+        ]
+        out = np.array([self.front_x - 0.12, lane.exit[1]])
+        route += [(p, straight, p) for p in self.segment(a=lane.exit, b=out, step=0.05)]
         return route
 
     @staticmethod
@@ -1677,28 +1706,15 @@ class ShelfSkills:
     def turn_back_out(
         self, *, lane: AngledLane, base0: np.ndarray, hover: float, name: str
     ) -> None:
-        """The turned gather's way out, its way in reversed: at hover back along the
-        line to the turn point, turn back to the straight stem there (base held), and
-        straight out to the mouth. The withdraw that follows is then a no-op."""
-        assert lane.turn is not None
-        stem = np.array([*lane.direction, 0.0])
-        here = self.data.geom_xpos[self.head_geom][:2].copy()
-        self.phase = "withdraw"
-        for xy in self.segment(a=here, b=lane.turn, step=0.05):
-            b = self.follow_base(base0=base0, head0=lane.start, head=xy)
-            self.wiper_along(head=[*xy, hover], stem=stem, base=b, label=f"{name}_back")
-        self.phase = "turn"
-        b = self.follow_base(base0=base0, head0=lane.start, head=lane.turn)
-        for t in reversed([0.0, *self.turn_steps(angle=lane.angle)[:-1]]):
-            along = np.array([*AngledLane.axes(angle=t)[0], 0.0])
-            self.wiper_along(
-                head=[*lane.turn, hover], stem=along, base=b, label=f"{name}_unturn_hover"
-            )
-        self.phase = "withdraw"
-        straight = np.array([-1.0, 0.0, 0.0])
-        for xy in self.segment(a=lane.turn, b=lane.mouth, step=0.05):
-            b = self.follow_base(base0=base0, head0=lane.start, head=xy)
-            self.wiper_along(head=[*xy, hover], stem=straight, base=b, label=f"{name}_out_straight")
+        """The turned gather's way out (`exit_route`): back along the line to the exit
+        point if needed, turn back to the straight stem there (base held), and straight
+        out to the mouth. The withdraw that follows is then a no-op."""
+        assert lane.turn is not None and lane.exit is not None
+        for xy, along, at in self.exit_route(lane=lane):
+            turning = np.allclose(xy, lane.exit) and np.allclose(at, lane.exit)
+            self.phase = "turn" if turning else "withdraw"
+            b = self.follow_base(base0=base0, head0=lane.start, head=at)
+            self.wiper_along(head=[*xy, hover], stem=along, base=b, label=f"{name}_out")
         self.recalibrate_grasp()
 
     def angled_pull(self, *, lane: AngledLane, base0: np.ndarray, label: str) -> None:
