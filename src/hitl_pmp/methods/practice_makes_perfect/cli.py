@@ -8,6 +8,10 @@ from hitl_pmp.methods.belief_space.practice_domain import (
     TOSSING3D_DOMAIN,
     PracticeDomain,
 )
+from hitl_pmp.methods.belief_space.rack_serving_domain import (
+    RACK_SERVING_DOMAIN,
+    RackServingPracticeDomain,
+)
 from hitl_pmp.methods.belief_space.tossing3d_method import Tossing3DPomdpMethod
 from hitl_pmp.methods.belief_space.types.competence_evidence import CompetenceEvidence
 from hitl_pmp.sampler_draws import SamplerDrawRecorder
@@ -278,7 +282,7 @@ class EesCli:
 
 
 class Tossing3DPomdpCli(EesCli):
-    """Exact belief-space practice selection for Tossing3D and SweepOffShelf3D."""
+    """Belief-space practice selection for the registered 3D manipulation domains."""
 
     # The practice domain for each supported environment CLI, by class name: a
     # method-CLI never imports an environment.
@@ -286,6 +290,7 @@ class Tossing3DPomdpCli(EesCli):
         "Tossing3DCli": TOSSING3D_DOMAIN,
         "Tossing3DRealCli": TOSSING3D_DOMAIN,
         "SweepOffShelf3DCli": SWEEP_OFF_SHELF_DOMAIN,
+        "RackServingCli": RACK_SERVING_DOMAIN,
     }
 
     @staticmethod
@@ -303,7 +308,7 @@ class Tossing3DPomdpCli(EesCli):
             type=int,
             default=None,
             help="Exact belief-space expectimax depth in future skill executions "
-            "(default: the domain's -- 3 for Tossing3D, 7 for SweepOffShelf3D).",
+            "(default: the domain's -- 3 for Tossing3D/RackServing3D, 7 for SweepOffShelf3D).",
         )
         parser.add_argument(
             "--pomdp-solver",
@@ -418,7 +423,12 @@ class Tossing3DPomdpCli(EesCli):
         domain = Tossing3DPomdpCli.DOMAINS.get(env_cli.__name__)
         if domain is None:
             raise ValueError(
-                "--method pomdp supports only --env tossing3d and --env sweepoffshelf3d"
+                "--method pomdp supports only --env tossing3d, tossing3d_real, "
+                "sweepoffshelf3d and racktoserving3d"
+            )
+        if isinstance(domain, RackServingPracticeDomain):
+            domain = domain.model_copy(
+                update={"initially_ready": args.initial_elapsed_seconds >= args.cooling_seconds}
             )
         if args.pomdp_search_depth is None:
             # Resolved here so config_snapshot.json records the depth actually searched.
