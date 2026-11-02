@@ -6,10 +6,11 @@ just floor objects. ``hand_empty`` means the gripper is open and unoccupied.
 ``snapshot`` is an opaque simulator checkpoint, never read by predicates.
 """
 
-from typing import Any, ClassVar
+import enum
+from typing import Any, ClassVar, Literal
 
 import numpy as np
-from pydantic import model_validator
+from pydantic import BaseModel, model_validator
 
 from hitl_pmp.core.problem.environment.types import Object, State, Type
 
@@ -81,3 +82,40 @@ class KitchenObjects:
 
     def all_objects(self) -> tuple[Object, ...]:
         return self.robot, *self.items, self.bin
+
+
+class PhysicsRowKind(enum.IntEnum):
+    """Why a physics-log row exists: a control step, or a pose set without stepping."""
+
+    STEP = 0
+    TELEPORT = 1
+    SCENE_START = 2
+
+
+class PhysicsScene(BaseModel):
+    """What a replay rebuilds a simulator from; one per simulator construction."""
+
+    index: int
+    seed: int
+    phase: Literal["training", "deployment"]
+    scene_bg: bool
+    config: dict[str, Any]
+    joint_names: list[str]
+    nq: int
+
+
+class PhysicsSnapshotInfo(BaseModel):
+    """One snapshot's index entry. ``row`` counts the rows written before it, so the
+    snapshot is the state after row ``row - 1``; ``events_offset`` is how many episode
+    events earlier snapshots of the same scene already stored."""
+
+    scene: int
+    sim_step: int
+    boundary: Literal["scene_start", "robot", "human", "interrupted"]
+    skills_taken: int
+    row: int = 0
+    events_offset: int = 0
+    action: list[float] | None = None
+    destination: str | None = None
+    error: str | None = None
+    exception: str | None = None

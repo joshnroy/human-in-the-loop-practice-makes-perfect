@@ -25,6 +25,7 @@ from .domain import (
     projected_bounds,
 )
 from .scene import internal_name, register_simulation_objects, scene_config
+from .types import PhysicsRowKind
 
 
 class RecyclingSimulator:
@@ -46,6 +47,8 @@ class RecyclingSimulator:
         self.steps = 0
         self.before_step: Any = None
         self.after_step: Any = None
+        # Unlike the step-budget observers, never detached during human handling.
+        self.physics_observer: Any = None
         self.seed = seed
         self.backend = KinderBackend(scene_bg=pretty, allow_state_access=True)
         api = self.backend.api()
@@ -172,6 +175,8 @@ class RecyclingSimulator:
         self.backend._state = self.backend._env.observation_space.devectorize(vector)
         self._remove_visuals_from_planning()
         self.steps += 1
+        if self.physics_observer is not None:
+            self.physics_observer(kind=PhysicsRowKind.STEP)
         self.observe()
         current = self.backend._state.get_object_from_name(self.backend.robot_name)
         actual = [self.backend._state.get(current, key) for key in ("pos_base_x", "pos_base_y")]
@@ -347,6 +352,8 @@ class RecyclingSimulator:
                 state.set(obj, feature, 0.0)
         self.scene.set_state(state)
         self.backend._state = state
+        if self.physics_observer is not None:
+            self.physics_observer(kind=PhysicsRowKind.TELEPORT)
         self.episode._settle_since.clear()
         self.episode._hold_since.clear()
         self.episode._initial_height.pop(name, None)
@@ -418,15 +425,18 @@ class RecyclingSimulator:
             if planning is not None:
                 planning.close()
 
-    def snapshot(self) -> dict[str, Any]:
+    def snapshot(self, *, events_from: int = 0) -> dict[str, Any]:
+        """``events_from`` drops earlier episode events, for logs that store them once."""
         import mujoco
 
         specification = mujoco.mjtState.mjSTATE_INTEGRATION
         vector = np.empty(mujoco.mj_stateSize(self.model, specification))
         mujoco.mj_getState(self.model, self.data, vector, specification)
+        episode = self.episode.model_copy(update={"events": self.episode.events[events_from:]})
         return {
             "physics": vector,
-            "episode": self.episode.model_copy(deep=True),
+            "qfrc_bias": self.data.qfrc_bias.copy(),
+            "episode": copy.deepcopy(episode),
             "state": self.backend._require_state().copy(),
             "steps": self.steps,
             "robot_qpos": copy.deepcopy(self.scene._robot_env.qpos),
@@ -441,7 +451,13 @@ class RecyclingSimulator:
             self.model, self.data, snapshot["physics"], mujoco.mjtState.mjSTATE_INTEGRATION
         )
         mujoco.mj_forward(self.model, self.data)
-        self.scene._robot_env.qpos = copy.deepcopy(snapshot["robot_qpos"])
+        # The arm's gravity compensation reads ``qfrc_bias`` before the next step's
+        # forward pass. After mj_step it still holds the last substep's value, which
+        # the mj_forward above just replaced.
+        self.data.qfrc_bias[:] = snapshot["qfrc_bias"]
+        # ``robot_qpos`` holds views into ``data.qpos``, which mj_setState already set;
+        # assigning the snapshot's detached copies would freeze the controllers' reading
+        # of the arm and base at the restored pose.
         self.backend._state = snapshot["state"].copy()
         self.episode = snapshot["episode"].model_copy(deep=True)
         self.steps = snapshot["steps"]

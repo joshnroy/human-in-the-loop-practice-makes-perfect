@@ -48,6 +48,15 @@ class KitchenRecyclingCli:
             default=KitchenRecyclingTasks.model_fields["test_env_seed_offset"].default,
             help="Offset for the independent, fixed deployment task stream.",
         )
+        parser.add_argument(
+            "--kitchen-physics-log",
+            action=argparse.BooleanOptionalAction,
+            default=True,
+            help="Beside each recording.jsonl, log every control step's MuJoCo pose and a "
+            "simulator snapshot at every action boundary (kitchen_physics_log.bin), for "
+            "exact re-rendering and restoring. Leaves stats.json and recording.jsonl as "
+            "they are.",
+        )
         parser.set_defaults(defer_rendering=True, scene_bg=True)
 
     @staticmethod

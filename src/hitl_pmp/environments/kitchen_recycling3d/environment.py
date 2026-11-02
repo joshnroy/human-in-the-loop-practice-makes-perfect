@@ -12,8 +12,16 @@ from hitl_pmp.core.problem.environment.environment import Environment
 from hitl_pmp.core.problem.environment.types import Action, Object, State
 
 from .domain import KitchenConfig, classify_zone, projected_bounds
+from .physics_log import KitchenPhysicsLogWriter
 from .scene import initial_positions
-from .types import NEAR_BIN_POSITION, KitchenObjects, KitchenState
+from .types import (
+    NEAR_BIN_POSITION,
+    KitchenObjects,
+    KitchenState,
+    PhysicsRowKind,
+    PhysicsScene,
+    PhysicsSnapshotInfo,
+)
 
 
 class KitchenRecyclingEnvironment(Environment):
@@ -34,6 +42,8 @@ class KitchenRecyclingEnvironment(Environment):
     _frames: list = PrivateAttr(default_factory=list)
     _record_frames: bool = PrivateAttr(default=False)
     _state_key: tuple | None = PrivateAttr(default=None)
+    _physics_log: KitchenPhysicsLogWriter | None = PrivateAttr(default=None)
+    _physics_scenes: int = PrivateAttr(default=0)
 
     @property
     def objects(self) -> KitchenObjects:
@@ -62,7 +72,7 @@ class KitchenRecyclingEnvironment(Environment):
     def reset_to_seed(self, *, seed: int) -> KitchenState:
         from .simulator import RecyclingSimulator
 
-        self.close()
+        self._close_simulator()
         self.seed = seed
         self._skills_taken = 0
         self._blocked = {}
@@ -74,6 +84,8 @@ class KitchenRecyclingEnvironment(Environment):
         self._simulator.before_step = self._before
         self._simulator.after_step = self._after
         self._simulator.frame_callback = self._capture_frame if self._record_frames else None
+        if self._physics_log is not None:
+            self._begin_physics_scene()
         return self.get_current_state()
 
     def get_current_state(self) -> KitchenState:
@@ -169,6 +181,20 @@ class KitchenRecyclingEnvironment(Environment):
         return self.get_current_state()
 
     def take_action(self, *, action: Action) -> KitchenState:
+        exception = None
+        try:
+            return self._take_action(action=action)
+        except BaseException as error:
+            exception = type(error).__name__
+            raise
+        finally:
+            self._log_boundary(
+                boundary="robot",
+                action=[float(value) for value in np.ravel(action)],
+                exception=exception,
+            )
+
+    def _take_action(self, *, action: Action) -> KitchenState:
         action = np.asarray(action, dtype=float)
         simulator = self.simulator()
         self._error = None
@@ -231,6 +257,16 @@ class KitchenRecyclingEnvironment(Environment):
         return np.array([-1.0, 0.0, 0.0, 0.0, 0.0, 0.0])
 
     def reset_movables(self, *, destination: str | None = None) -> bool:
+        exception = None
+        try:
+            return self._reset_movables(destination=destination)
+        except BaseException as error:
+            exception = type(error).__name__
+            raise
+        finally:
+            self._log_boundary(boundary="human", destination=destination, exception=exception)
+
+    def _reset_movables(self, *, destination: str | None = None) -> bool:
         if self.phase != "training":
             raise PermissionError("Human recovery and bin relocation are disabled in deployment")
         simulator = self.simulator()
@@ -287,9 +323,9 @@ class KitchenRecyclingEnvironment(Environment):
     def is_solved(self) -> bool:
         return self.simulator().episode.solved
 
-    def snapshot(self) -> dict[str, Any]:
+    def snapshot(self, *, events_from: int = 0) -> dict[str, Any]:
         return {
-            "simulator": self.simulator().snapshot(),
+            "simulator": self.simulator().snapshot(events_from=events_from),
             "phase": self.phase,
             "config": self.config.model_dump(),
             "skills_taken": self._skills_taken,
@@ -300,6 +336,8 @@ class KitchenRecyclingEnvironment(Environment):
     def restore(self, *, snapshot: Any) -> KitchenState:
         if snapshot["phase"] != self.phase or snapshot["config"] != self.config.model_dump():
             raise ValueError("Snapshot phase/config differs from this environment")
+        if self._simulator is None or self.seed != snapshot["simulator"]["seed"]:
+            self.reset_to_seed(seed=snapshot["simulator"]["seed"])
         self.simulator().restore(snapshot=snapshot["simulator"])
         self.seed = snapshot["simulator"]["seed"]
         self._skills_taken = snapshot["skills_taken"]
@@ -319,6 +357,7 @@ class KitchenRecyclingEnvironment(Environment):
         del action
         self._skills_taken += 1
         self._error = reason
+        self._log_boundary(boundary="interrupted")
         return self.get_current_state()
 
     def last_skill_error(self) -> str | None:
@@ -344,7 +383,83 @@ class KitchenRecyclingEnvironment(Environment):
         frames, self._frames = self._frames, []
         return frames
 
-    def close(self) -> None:
+    def attach_physics_log(self, *, writer: KitchenPhysicsLogWriter) -> None:
+        """Log every control step's qpos and a snapshot at every action boundary to
+        ``writer``, from the next simulator built (or this one, if it exists)."""
+        self._physics_log = writer
+        if self._simulator is not None:
+            self._begin_physics_scene()
+
+    def _begin_physics_scene(self) -> None:
+        assert self._physics_log is not None and self._simulator is not None
+        simulator = self._simulator
+        model = simulator.model
+        self._physics_log.begin_scene(
+            scene=PhysicsScene(
+                index=self._physics_scenes,
+                seed=self.seed,
+                phase=self.phase,
+                scene_bg=self.scene_bg,
+                config=self.config.model_dump(mode="json"),
+                joint_names=[model.joint(index).name for index in range(model.njnt)],
+                nq=int(model.nq),
+            )
+        )
+        self._physics_scenes += 1
+        simulator.physics_observer = self._record_physics
+        self._record_physics(kind=PhysicsRowKind.SCENE_START)
+        self._log_boundary(boundary="scene_start")
+
+    def _record_physics(self, *, kind: PhysicsRowKind) -> None:
+        """Log the pose MuJoCo would draw now. After a step that is one substep behind
+        ``qpos``: mj_step computes kinematics before it integrates, and a frame rendered
+        from the integrated ``qpos`` differs from the live one by a pixel or so. A
+        teleport ends in a forward pass, so its kinematics match ``qpos``."""
+        import mujoco
+
+        assert self._physics_log is not None and self._simulator is not None
+        simulator = self._simulator
+        model, data = simulator.model, simulator.data
+        drawn = data.qpos.copy()
+        if kind != PhysicsRowKind.TELEPORT:
+            mujoco.mj_integratePos(model, drawn, data.qvel, -model.opt.timestep)
+        self._physics_log.record_row(
+            sim_step=simulator.steps,
+            kind=kind,
+            counted=simulator.after_step is not None,
+            qpos=drawn,
+        )
+
+    def _log_boundary(
+        self,
+        *,
+        boundary: Literal["scene_start", "robot", "human", "interrupted"],
+        action: list[float] | None = None,
+        destination: str | None = None,
+        exception: str | None = None,
+    ) -> None:
+        if self._physics_log is None or self._simulator is None:
+            return
+        self._physics_log.record_snapshot(
+            info=PhysicsSnapshotInfo(
+                scene=self._physics_scenes - 1,
+                sim_step=self._simulator.steps,
+                boundary=boundary,
+                skills_taken=self._skills_taken,
+                action=action,
+                destination=destination,
+                error=self._error,
+                exception=exception,
+            ),
+            take=self.snapshot,
+        )
+
+    def _close_simulator(self) -> None:
         if self._simulator is not None:
             self._simulator.close()
             self._simulator = None
+
+    def close(self) -> None:
+        self._close_simulator()
+        if self._physics_log is not None:
+            self._physics_log.close()

@@ -717,6 +717,7 @@ class StepProtocolValidation:
         SKILL_TIMING_FILENAME,
         RECORDING_FILENAME,
         "tossing3d_state_log.jsonl",
+        "kitchen_physics_log.bin",
         "measurements.json",
         "step_protocol.json",
         "step_evaluations.json",

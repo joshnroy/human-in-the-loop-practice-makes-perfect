@@ -16,6 +16,7 @@ from hitl_pmp.recording.run_record.writer import RunRecordWriter
 from .cli import KitchenRecyclingCli
 from .domain import KitchenConfig
 from .environment import KitchenRecyclingEnvironment
+from .physics_log import KitchenPhysicsLogWriter
 from .problem import KitchenRecyclingProblem
 from .skill_provider import KitchenRecyclingSkillProvider
 
@@ -65,6 +66,12 @@ class KitchenRecyclingStepProtocol(SimulatedStepProtocolHooks):
         *, args: argparse.Namespace, problem: Problem, output_path: Path
     ) -> RunRecordWriter:
         env = KitchenRecyclingStepProtocol.env(problem=problem)
+        if getattr(args, "kitchen_physics_log", True):
+            env.attach_physics_log(
+                writer=KitchenPhysicsLogWriter(
+                    path=output_path.parent / KitchenPhysicsLogWriter.FILENAME
+                )
+            )
         return RunRecordWriter(
             output_path=output_path,
             header=RecordingHeader(
