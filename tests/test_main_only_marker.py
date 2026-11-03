@@ -49,6 +49,10 @@ EXPECTED_MAIN_ONLY = frozenset({
     "test_a_turn_in_this_grasp_still_reseats",
     "tests/environments/pouring3d/test_kitchen_position_settled.py::"
     "test_canonical_pours_are_settled_successes",
+    "tests/environments/pouring3d/test_kitchen_grip_slip.py::"
+    "test_the_held_jug_does_not_creep_in_the_hand_over_a_minute_upright",
+    "tests/environments/pouring3d/test_kitchen_grip_slip.py::"
+    "test_two_pours_without_setting_down_still_leave_an_upright_place",
 })
 
 
