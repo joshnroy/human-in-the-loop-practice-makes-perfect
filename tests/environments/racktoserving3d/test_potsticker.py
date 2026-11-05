@@ -32,11 +32,11 @@ def test_the_config_food_extents_are_the_potstickers_not_free_parameters():
     assert config.dumpling_mass == 0.020
 
 
-def _env(*, seed=0):
+def _env(*, seed=0, config=None):
     from hitl_pmp.environments.racktoserving3d.environment import RackServingEnvironment
     from hitl_pmp.environments.racktoserving3d.tasks import RackServingTasks
 
-    env = RackServingEnvironment()
+    env = RackServingEnvironment(config=config or RackServingConfig())
     RackServingTasks(env=env, seed=seed).sample_train_task()
     return env
 
@@ -49,13 +49,13 @@ def _settle(*, env, placements):
 
 
 @kinder_only
-def test_reset_scene_has_five_potsticker_bodies_with_its_collision_geoms():
+def test_full_collision_scene_has_five_potsticker_bodies_with_all_41_collision_geoms():
     import mujoco
 
     from hitl_pmp.environments.pouring3d.potsticker_shape import shape_xml
 
     expected = shape_xml().findall("worldbody/body/geom")
-    env = _env()
+    env = _env(config=RackServingConfig(dumpling_collision="full"))
     try:
         backend = env.backend()
         model = backend.model()
@@ -158,8 +158,29 @@ SIMPLIFIED = ("hull", "hull_crest", "primitives", "pouch_hull", "ellipsoid")
 BODY = {"name": "cube_0", "joint": "j", "mass": 0.02, "friction": "1 0 0", "condim": 6, "index": 0}
 
 
-def test_the_default_dumpling_collision_is_the_full_potsticker():
-    assert RackServingConfig().dumpling_collision == "full"
+def test_the_default_dumpling_collision_is_one_convex_hull():
+    assert RackServingConfig().dumpling_collision == "hull"
+
+
+@kinder_only
+def test_the_default_scene_collides_each_potsticker_through_one_hull_and_shows_all_41_parts():
+    import mujoco
+
+    env = _env()
+    try:
+        backend = env.backend()
+        model = backend.model()
+        for name in backend.cube_names:
+            colliding = sorted(backend.body_geoms(name=name))
+            assert [int(model.geom_type[geom]) for geom in colliding] == [
+                int(mujoco.mjtGeom.mjGEOM_MESH)
+            ]
+            body = model.body(name).id
+            assert int(np.sum(model.geom_bodyid == body)) == 42
+            assert model.body_mass[body] == pytest.approx(0.020)
+            assert backend.location(name=name) == "OnRack"
+    finally:
+        env.close()
 
 
 def test_full_collision_builds_the_same_body_as_before_the_option_existed():
@@ -228,7 +249,7 @@ def test_simplified_collision_keeps_the_potstickers_mass_and_inertia(*, collisio
 
 
 @kinder_only
-@pytest.mark.parametrize("collision", ("full", "primitives"))
+@pytest.mark.parametrize("collision", ("full", "hull", "primitives"))
 def test_the_configured_collision_reaches_the_scene(*, collision):
     from hitl_pmp.environments.racktoserving3d.environment import RackServingEnvironment
     from hitl_pmp.environments.racktoserving3d.tasks import RackServingTasks
@@ -238,6 +259,6 @@ def test_the_configured_collision_reaches_the_scene(*, collision):
     try:
         backend = env.backend()
         counts = {len(backend.body_geoms(name=name)) for name in backend.cube_names}
-        assert counts == ({41} if collision == "full" else {3})
+        assert counts == {{"full": 41, "hull": 1, "primitives": 3}[collision]}
     finally:
         env.close()

@@ -1,8 +1,8 @@
 """Pouring3D's frozen potsticker as the rack's food: its pouch, folds, wrapper and seam.
 
-By default (``collision="full"``) every part is collision geometry, exactly as in
-Pouring3D. The shape is turned a quarter turn about z and recentred, so the 55 mm long
-axis lies along body y and the body origin is the hull's geometric centre: the frame
+With ``collision="full"`` every part is collision geometry, exactly as in Pouring3D.
+The shape is turned a quarter turn about z and recentred, so the 55 mm long axis lies
+along body y and the body origin is the hull's geometric centre: the frame
 the rack's ellipsoid had (long axis across the rack, ``face 0`` grasps across the
 short axis, poses are geometric centres). Mass, friction and contact dimension stay
 the rack's own configuration; the asset's contact ``priority`` is dropped so the
@@ -11,7 +11,10 @@ rack's surfaces combine with the food as they did with the ellipsoid.
 Every other ``collision`` keeps all 41 parts as visual-only geometry, so the piece
 still looks like a potsticker, and collides through a few simpler hidden geoms
 (group 3) instead: 41 colliding parts per piece made contact-rich skills slow. The
-body's mass and inertia are pinned to the full model's, so only contact changes.
+body's mass and inertia are pinned to the full model's, so only contact changes. The
+environment's default is ``hull`` (`RackServingConfig.dumpling_collision`): one convex
+hull of the whole piece. The variants with a crest of capsules (``hull_crest``,
+``primitives``) dragged the rack during GatherAndSweep in paired trials.
 """
 
 import xml.etree.ElementTree as ET

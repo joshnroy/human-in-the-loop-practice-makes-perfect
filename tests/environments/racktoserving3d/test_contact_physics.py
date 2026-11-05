@@ -26,9 +26,12 @@ from hitl_pmp.environments.racktoserving3d.scene import (
 def test_production_food_settles_on_priority_tray(
     *, tilt: float, serving_target: str, request: pytest.FixtureRequest
 ) -> None:
-    if (tilt, serving_target) == (45, "corelle_plate"):
-        # Measured 2026-11-04: dropped at 45 degrees, the potsticker slides to the rim
-        # and creeps there at up to ~5 mm/s, below the 0.02 m/s settled-delivery limit.
+    if (tilt, serving_target) == (45, "corelle_plate") and (
+        RackServingConfig().dumpling_collision == "full"
+    ):
+        # Measured 2026-11-04: dropped at 45 degrees, the 41-part potsticker slides to
+        # the rim and creeps there at up to ~5 mm/s, below the 0.02 m/s settled-delivery
+        # limit. The single-hull collision model settles there (2026-11-05).
         request.applymarker(
             pytest.mark.xfail(strict=True, reason="potsticker creeps against the Corelle rim")
         )
