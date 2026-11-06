@@ -606,7 +606,7 @@ def test_food_grasps_close_across_the_short_sides_not_the_tips(*, food):
         )
 
     food.shelf.cube_grasp = cube_grasp
-    assert food._grasp_candidates(name="cube_0")
+    assert food._face_grasp_candidates(name="cube_0")
     assert set(faces) == {0}
 
 
@@ -631,7 +631,7 @@ def test_grasps_prefer_nearest_counter_edge(*, food):
         )
 
     food.shelf.cube_grasp = cube_grasp
-    grasps = food._grasp_candidates(name="cube_0")
+    grasps = food._face_grasp_candidates(name="cube_0")
     assert grasps[0][1, 2] < 0
     assert grasps[0][2, 2] < 0
     np.testing.assert_allclose(grasps[0][:3, 2], grasps[1][:3, 2])

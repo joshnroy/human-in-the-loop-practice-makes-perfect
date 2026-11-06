@@ -22,6 +22,7 @@ from scipy.spatial.transform import Rotation
 
 from hitl_pmp.environments.sweepoffshelf3d.scripted_skills import Frames, SkillFailed
 
+from .potsticker import RackPotsticker
 from .semantics import CircularSupport
 from .tool import BlockedStart, RackScraper
 from .transit import geom_half_extents, geoms_half_extents
@@ -72,6 +73,13 @@ PICK_ESCAPE_M = 0.06
 # steps, until no food moves faster than this or touches the robot.
 SETTLE_LOST_FOOD_STEPS = 60
 SETTLED_FOOD_M_S = 0.02
+# Pose-aware grasps close across the dumpling's narrowest horizontal width as it lies,
+# which a tipped dumpling's flattened short axis no longer spans. The open 2F-85's pad
+# faces stand 85 mm apart (measured in this scene); the food must leave each pad 10 mm.
+FOOD_GRASP_MAX_WIDTH_M = 0.085 - 2 * 0.010
+# Leans of the pose-aware grasps: the face grasps' own, then near top-down. A stance
+# needs a horizontal approach to stand behind, so top-down is not exactly vertical.
+POSE_AWARE_LEANS_DEG = (45.0, 30.0, 60.0, 10.0)
 
 
 class CarriedGeom:
@@ -488,6 +496,35 @@ class _FoodMotion(RackScraper):
                     raise SkillFailed("Food waypoint lacks robot/fixture tracking clearance")
 
 
+class FoodClosing:
+    """The horizontal direction across which a dumpling, as it lies, is narrowest."""
+
+    @staticmethod
+    def narrowest(*, rotation: np.ndarray) -> tuple[np.ndarray, float]:
+        """Unit horizontal closing direction and the width across it, for the food's
+        support vertices turned by `rotation`. The minimum width of a convex polygon is
+        across one of its edges (rotating calipers), so only hull edges are tried."""
+        from scipy.spatial import ConvexHull
+
+        points = (RackPotsticker.support_vertices() @ np.asarray(rotation).T)[:, :2]
+        ring = points[ConvexHull(points).vertices]
+        best: tuple[np.ndarray, float] | None = None
+        for start, end in zip(ring, np.roll(ring, -1, axis=0), strict=True):
+            edge = end - start
+            length = float(np.linalg.norm(edge))
+            if length < 1e-12:
+                continue
+            normal = np.array([-edge[1], edge[0]]) / length
+            width = float(np.ptp(ring @ normal))
+            if best is None or width < best[1] - 1e-12:
+                best = (normal, width)
+        assert best is not None
+        normal, width = best
+        if normal[0] < -1e-12 or (abs(normal[0]) <= 1e-12 and normal[1] < 0):
+            normal = -normal
+        return np.array([normal[0], normal[1], 0.0]), width
+
+
 class RackFoodController:
     """Bounded angled grasp search on the existing full-height counter scene."""
 
@@ -625,6 +662,11 @@ class RackFoodController:
         )
 
     def _grasp_candidates(self, *, name: str) -> list[np.ndarray]:
+        """Every face grasp, in its own order, then the pose-aware ones."""
+        faces = self._face_grasp_candidates(name=name)
+        return faces + self._pose_aware_candidates(name=name, faces=faces)
+
+    def _face_grasp_candidates(self, *, name: str) -> list[np.ndarray]:
         centre = self._pose(name=name)[:3, 3]
         counter = self.backend.support(name="counter")
         lower = np.array([counter.x_min, counter.y_min])
@@ -651,6 +693,47 @@ class RackFoodController:
                 candidates.extend([(distance, grasp), (distance, flipped)])
         candidates.sort(key=lambda candidate: round(candidate[0], 6))
         return [pose for _, pose in candidates]
+
+    def _pose_aware_candidates(self, *, name: str, faces: list[np.ndarray]) -> list[np.ndarray]:
+        """Grasps closing across the food's narrowest horizontal width as it lies now,
+        pinched at its centre of mass: the face grasps assume it upright. Tried after
+        every face grasp; one a face grasp already makes is not repeated."""
+        pose = self._pose(name=name)
+        closing, width = FoodClosing.narrowest(rotation=pose[:3, :3])
+        if width > FOOD_GRASP_MAX_WIDTH_M:
+            return []
+        model, data = self.backend.model(), self.backend.data()
+        mass_centre = np.asarray(data.xipos[model.body(name).id], dtype=float)
+        points = RackPotsticker.support_vertices() @ pose[:3, :3].T + pose[:3, 3]
+        across = points @ closing
+        centre = mass_centre + ((across.min() + across.max()) / 2 - mass_centre @ closing) * closing
+        counter = self.backend.support(name="counter")
+        lower = np.array([counter.x_min, counter.y_min])
+        upper = np.array([counter.x_max, counter.y_max])
+        candidates = []
+        for lean in POSE_AWARE_LEANS_DEG:
+            for sign in (-1.0, 1.0):
+                toward = sign * np.array([-closing[1], closing[0], 0.0])
+                rotation = Frames.leaned(closing=closing, lean_toward=toward, lean_deg=lean)
+                standoff = 0.033 if lean == 30.0 else 0.031
+                grasp = Frames.pose(rotation=rotation, position=centre - standoff * rotation[:, 2])
+                distance = self._edge_distance(
+                    centre=centre, approach=grasp[:3, 2], lower=lower, upper=upper
+                )
+                flipped = grasp.copy()
+                flipped[:3, :2] *= -1
+                candidates.extend([(distance, grasp), (distance, flipped)])
+        candidates.sort(key=lambda candidate: round(candidate[0], 6))
+        return [
+            grasp
+            for _, grasp in candidates
+            if not any(
+                np.linalg.norm(grasp[:3, 3] - face[:3, 3]) <= REGRASP_POSITION_TOLERANCE
+                and RackScraper.rotation_error(actual=face[:3, :3], target=grasp[:3, :3])
+                <= REGRASP_ANGLE_TOLERANCE_DEG
+                for face in faces
+            )
+        ]
 
     def _stances(
         self, *, centre: np.ndarray, approach: np.ndarray, hover: np.ndarray
