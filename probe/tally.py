@@ -31,7 +31,9 @@ def categories(error: str) -> Counter:
             key = "descent hits scraper"
         elif "joint limit" in reason:
             key = "IK near joint limit"
-        elif "segment" in reason or "arm path" in reason or "base path" in reason:
+        elif "segment" in reason:
+            key = "descent segment collides (interpolated joint step)"
+        elif "arm path" in reason or "base path" in reason:
             key = "base/arm path"
         else:
             key = "other: " + reason[:40]
