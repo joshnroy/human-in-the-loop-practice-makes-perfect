@@ -1,6 +1,5 @@
 """Expected evaluation (deployment) cost in the stopping value, priced like practice."""
 
-import numpy as np
 import pytest
 
 from hitl_pmp.methods.belief_space.competence_inference import InferenceConfig
@@ -8,7 +7,6 @@ from hitl_pmp.methods.belief_space.practice_domain import SWEEP_OFF_SHELF_DOMAIN
 from hitl_pmp.methods.belief_space.tossing3d_model import Tossing3DPracticeModel
 from hitl_pmp.methods.belief_space.tossing3d_observation_model import (
     make_default_tossing3d_belief,
-    refit_belief_state,
 )
 
 LAMBDA = 3e-4
