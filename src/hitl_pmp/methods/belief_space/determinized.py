@@ -27,6 +27,7 @@ from .types.determinized import (
     DeterminizedSearchQueueEntry,
     DeterminizedVariant,
     DrawScope,
+    RootBudget,
 )
 from .types.protocol import ActionT, BeliefSpaceModel, BeliefStateT, EnvironmentStateT, ThetaT
 from .types.search_trace import SearchTrace
@@ -51,6 +52,9 @@ class DeterminizedAStarPlanner(
         draw_scope: DrawScope = "node",
         variant: DeterminizedVariant = "algorithm3",
         num_rollouts: int | None = None,
+        root_budget: RootBudget = "shared",
+        count_horizon_terminal_pops: bool = True,
+        log_root_action_pops: bool = False,
     ) -> None:
         assert math.isfinite(observation_probability_weight)
         assert observation_probability_weight >= 0.0
@@ -58,6 +62,15 @@ class DeterminizedAStarPlanner(
         assert variant in get_args(DeterminizedVariant), f"unknown variant {variant!r}"
         assert variant == "algorithm3" or draw_scope == "node", "curtis draws no shared outcome"
         assert num_rollouts is None or num_rollouts >= 1
+        assert root_budget in get_args(RootBudget), f"unknown root budget {root_budget!r}"
+        # Three opt-in departures from Algorithm 3's single shared pop budget; the
+        # defaults are Algorithm 3. See RootBudget. A pop at depth >= remaining_actions
+        # expands nothing, so `count_horizon_terminal_pops=False` leaves it out of the
+        # budget. `log_root_action_pops` adds to the summary how many pops fell in each
+        # root action's subtree.
+        self.root_budget = root_budget
+        self.count_horizon_terminal_pops = count_horizon_terminal_pops
+        self.log_root_action_pops = log_root_action_pops
         # "algorithm3": one sampled outcome per (node, action), nodes keyed with the
         # accumulated cost. "curtis": Curtis et al.'s PO_DAStar.plan_next_action -- one
         # child per distinct outcome of `num_rollouts` draws (None: every outcome, the
@@ -88,7 +101,163 @@ class DeterminizedAStarPlanner(
         trace: SearchTrace | None = None,
         remaining_actions: int | None = None,
     ) -> tuple[float, ActionT | StopAction]:
+        """One search over every root action, or one per root action (RootBudget)."""
+        root_actions = (
+            []
+            if self.root_budget == "shared"
+            else model.get_valid_actions(environment_state=environment_state)
+        )
+        if not root_actions:
+            value, action, _ = self._search(
+                environment_state=environment_state,
+                summed_cost=summed_cost,
+                belief_state=belief_state,
+                model=model,
+                horizon=horizon,
+                num_samples=num_samples,
+                trace=trace,
+                remaining_actions=remaining_actions,
+                max_iterations=self.max_iterations,
+                only_root_action=None,
+            )
+            return value, action
+        started_at = time.perf_counter()
+        share = (
+            self.max_iterations
+            if self.root_budget == "each"
+            else max(1, self.max_iterations // len(root_actions))
+        )
+        searches: list[tuple[float, ActionT | StopAction, float, SearchTrace]] = []
+        for root_action in root_actions:
+            search_trace = SearchTrace()
+            value, action, g = self._search(
+                environment_state=environment_state,
+                summed_cost=summed_cost,
+                belief_state=belief_state,
+                model=model,
+                horizon=horizon,
+                num_samples=num_samples,
+                trace=search_trace,
+                remaining_actions=remaining_actions,
+                max_iterations=share,
+                only_root_action=root_action,
+            )
+            searches.append((value, action, g, search_trace))
+        # The first search's result stands unless a later one is strictly better on
+        # the shared grid, which is the single search's own rule: every search starts
+        # from STOP at g = 0, so STOP wins ties and so does the earlier root action.
+        best = searches[0]
+        for candidate in searches[1:]:
+            if ValueResolution.rank(value=candidate[2]) < ValueResolution.rank(value=best[2]):
+                best = candidate
+        if trace is not None:
+            self._record_per_root_searches(
+                trace=trace,
+                searches=[search[3] for search in searches],
+                chosen=best[3],
+                started_at=started_at,
+            )
+        return best[0], best[1]
+
+    def _record_per_root_searches(
+        self,
+        *,
+        trace: SearchTrace,
+        searches: list[SearchTrace],
+        chosen: SearchTrace,
+        started_at: float,
+    ) -> None:
+        """The single search's event sequence, with the summary's counts summed."""
+        events = [
+            [
+                {k: v for k, v in event.items() if k not in ("timestamp", "elapsed_seconds")}
+                for event in search.events
+            ]
+            for search in searches
+        ]
+        trace.record(**next(e for e in events[0] if e["event"] == "stop_value"))
+        for search_events in events:
+            for event in search_events:
+                if event["event"] in ("action_value", "action_rejected"):
+                    trace.record(**event)
+        choice = dict(
+            next(
+                e
+                for search, search_events in zip(searches, events, strict=True)
+                if search is chosen
+                for e in search_events
+                if e["event"] == "choice"
+            )
+        )
+        choice["reason"] = "minimum_g_over_per_root_action_searches_stop_wins_ties"
+        trace.record(**choice)
+        summaries = [
+            next(e for e in search_events if e["event"] == "search_summary")
+            for search_events in events
+        ]
+        summary = dict(summaries[0])
+        for key, value in summary.items():
+            if type(value) is int and key not in ("node", "effective_action_horizon"):
+                summary[key] = sum(item[key] for item in summaries)
+        reasons = [item["termination_reason"] for item in summaries]
+        pops: list[dict[str, Any]] = []
+        for item in summaries:
+            for entry in item.get("root_action_pops", ()):
+                merged = next((m for m in pops if m["action"] == entry["action"]), None)
+                if merged is None:
+                    pops.append(dict(entry))
+                else:
+                    for key in ("pops", "expansions", "horizon_terminal"):
+                        merged[key] += entry[key]
+        per_search_keys = (
+            "iterations",
+            "budgeted_iterations",
+            "max_iterations",
+            "expanded_nodes",
+            "action_horizon_terminal_nodes",
+            "max_depth_reached",
+            "termination_reason",
+            "search_elapsed_seconds",
+        )
+        summary.update(
+            max_depth_reached=max(item["max_depth_reached"] for item in summaries),
+            max_frontier_size=max(item["max_frontier_size"] for item in summaries),
+            selected_path_depth=choice["selected_path_depth"],
+            max_iterations=self.max_iterations,
+            search_elapsed_seconds=time.perf_counter() - started_at,
+            termination_reason=next(
+                reason
+                for reason in ("iteration_budget", "action_horizon_exhausted", *reasons)
+                if reason in reasons
+            ),
+            root_budget=self.root_budget,
+            per_root_action=[
+                {key: item[key] for key in per_search_keys if key in item} for item in summaries
+            ],
+        )
+        if pops:
+            summary["root_action_pops"] = pops
+        trace.record(**summary)
+
+    def _search(
+        self,
+        *,
+        environment_state: EnvironmentStateT,
+        summed_cost: float,
+        belief_state: BeliefStateT,
+        model: BeliefSpaceModel[EnvironmentStateT, BeliefStateT, ThetaT, ActionT],
+        horizon: int | None,
+        num_samples: int,
+        trace: SearchTrace | None,
+        remaining_actions: int | None,
+        max_iterations: int,
+        only_root_action: ActionT | None,
+    ) -> tuple[float, ActionT | StopAction, float]:
         """Search one sampled deterministic successor per applicable action.
+
+        ``max_iterations`` is this search's own cap and ``only_root_action``, when
+        given, the one action it may take at the root. Also returns the chosen
+        path's g, which is what two searches are compared on.
 
         Each unique cache-key/action edge is expanded at most once and samples one
         successor from the model's complete outcome distribution. A fixed seed and
@@ -113,7 +282,7 @@ class DeterminizedAStarPlanner(
         assert remaining_actions is None or remaining_actions >= 0, (
             "remaining_actions must be non-negative"
         )
-        assert self.max_iterations >= 1, "max_iterations must be positive"
+        assert max_iterations >= 1, "max_iterations must be positive"
         assert num_samples >= 1, "num_samples must be positive"
         assert math.isfinite(summed_cost) and summed_cost >= 0, (
             "summed_cost must be finite and non-negative"
@@ -176,6 +345,12 @@ class DeterminizedAStarPlanner(
         sequence = 0
         # Algorithm 3 uses one iteration per Open pop; this is also our traversed-node count.
         iterations = 0
+        # The pops charged against the cap: all of them, unless action-horizon
+        # terminal pops are excluded.
+        budgeted_iterations = 0
+        # Per first action (STOP_ACTION: the root itself): pops, child-generating
+        # expansions, and action-horizon terminal pops in that subtree.
+        root_action_pops: list[tuple[ActionT | StopAction, dict[str, int]]] = []
 
         if trace is not None:
             trace.record(event="stop_value", node=0, value=root_value)
@@ -213,9 +388,14 @@ class DeterminizedAStarPlanner(
             diagnostics.observe_frontier(size=1)
 
         # Algorithm 3: while Open != empty and iterations < H.
-        while open_nodes and iterations < self.max_iterations:
+        while open_nodes and budgeted_iterations < max_iterations:
             current_node = heapq.heappop(open_nodes)
             iterations += 1
+            budgeted_iterations += 1
+            subtree = self._root_action_entry(
+                entries=root_action_pops, action=current_node.path_recovery_info.first_action
+            )
+            subtree["pops"] += 1
             current_search_node_id = search_node_ids[current_node.cache_info.key]
             if trace is not None and self.log_full_search_tree:
                 trace.record(
@@ -246,7 +426,11 @@ class DeterminizedAStarPlanner(
                 current_node.diagnostic_info.depth >= remaining_actions
             ):
                 diagnostics.action_horizon_terminal_nodes += 1
+                subtree["horizon_terminal"] += 1
+                if not self.count_horizon_terminal_pops:
+                    budgeted_iterations -= 1
                 continue
+            subtree["expansions"] += 1
 
             edges = sampled_edges.get(current_node.cache_info.key)
             sample_new_edges = edges is None
@@ -274,6 +458,10 @@ class DeterminizedAStarPlanner(
                 sampled_cost,
                 estimated_observation_probability,
             ) in children:
+                if current_node.diagnostic_info.depth == 0:
+                    if only_root_action is not None and action != only_root_action:
+                        continue
+                    self._root_action_entry(entries=root_action_pops, action=action)
                 next_cost = current_node.belief.summed_cost + sampled_cost
                 next_depth = current_node.diagnostic_info.depth + 1
                 # Only a root edge establishes the first action. Descendants inherit
@@ -453,7 +641,7 @@ class DeterminizedAStarPlanner(
                     )
                     diagnostics.observe_frontier(size=len(open_nodes))
 
-        if open_nodes and iterations >= self.max_iterations:
+        if open_nodes and budgeted_iterations >= max_iterations:
             diagnostics.termination_reason = "iteration_budget"
         elif diagnostics.action_horizon_terminal_nodes:
             diagnostics.termination_reason = "action_horizon_exhausted"
@@ -490,6 +678,20 @@ class DeterminizedAStarPlanner(
                 draw_fields.update(
                     determinized_variant=self.variant, num_rollouts=self.num_rollouts
                 )
+            if not self.count_horizon_terminal_pops:
+                draw_fields.update(budgeted_iterations=budgeted_iterations)
+            if self.log_root_action_pops:
+                draw_fields.update(
+                    root_action_pops=[
+                        {
+                            "action": "ROOT"
+                            if action == STOP_ACTION
+                            else DecisionLogEncoding.value(value=action),
+                            **counts,
+                        }
+                        for action, counts in root_action_pops
+                    ]
+                )
             trace.record(
                 event="search_summary",
                 node=0,
@@ -511,14 +713,27 @@ class DeterminizedAStarPlanner(
                 selected_path_depth=best_path_depth,
                 action_horizon_terminal_nodes=diagnostics.action_horizon_terminal_nodes,
                 iterations=iterations,
-                max_iterations=self.max_iterations,
+                max_iterations=max_iterations,
                 observation_probability_weight=self.observation_probability_weight,
                 stop_value_evaluations=len(values_by_key),
                 search_elapsed_seconds=time.perf_counter() - started_at,
                 termination_reason=diagnostics.termination_reason,
                 **draw_fields,
             )
-        return best_objective_value, best_action
+        return best_objective_value, best_action, best_g
+
+    @staticmethod
+    def _root_action_entry(
+        *, entries: list[tuple[ActionT | StopAction, dict[str, int]]], action: ActionT | StopAction
+    ) -> dict[str, int]:
+        """This first action's pop counts, created at zero. A list, not a dict, because
+        an action need only support equality (as with the root action paths)."""
+        for known, counts in entries:
+            if known == action:
+                return counts
+        counts = {"pops": 0, "expansions": 0, "horizon_terminal": 0}
+        entries.append((action, counts))
+        return counts
 
     @staticmethod
     def strictly_improves(*, candidate: float, previous: float) -> bool:

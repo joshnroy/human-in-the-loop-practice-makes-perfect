@@ -16,6 +16,12 @@ DrawScope = Literal["node", "state", "skill"]
 # DeterminizedAStarPlanner.variant.
 DeterminizedVariant = Literal["algorithm3", "curtis"]
 
+# How `max_iterations` is spent across the root's actions. "shared": one best-first
+# search, so a root action whose subtree never reaches the front of the queue is never
+# expanded. "split": one search per root action, each with an equal share of the cap.
+# "each": one search per root action, each with the whole cap.
+RootBudget = Literal["shared", "split", "each"]
+
 
 class DeterminizedSearchBelief(
     BaseModel,
