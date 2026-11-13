@@ -255,6 +255,15 @@ def main() -> None:
         help="Measurement only: replace the controllers' parameter bounds for this probe.",
     )
     parser.add_argument(
+        "--uniform-draw",
+        type=int,
+        default=None,
+        metavar="DRAW",
+        help="Ignore --params: per env seed, draw the skill's parameters uniformly over "
+        "its declared bounds, as `RackServingSkillProvider.sample_params` does, from a "
+        "generator seeded by (DRAW, env seed).",
+    )
+    parser.add_argument(
         "--jitter-scale",
         type=float,
         nargs=2,
@@ -300,6 +309,20 @@ def main() -> None:
     try:
         for seed in args.seeds:
             env.reset_to_seed(seed=seed)
+            if args.uniform_draw is not None:
+                from hitl_pmp.environments.racktoserving3d.skills import (
+                    GATHER_AND_SWEEP_BOUNDS,
+                    SWEEP_BOUNDS,
+                )
+
+                draws = np.random.default_rng([args.uniform_draw, seed])
+                if args.skill == "Sweep":
+                    ((low, high),) = SWEEP_BOUNDS
+                    args.params = (0.0, 0.0, float(draws.uniform(low, high)))
+                else:
+                    args.params = tuple(
+                        float(draws.uniform(low, high)) for low, high in GATHER_AND_SWEEP_BOUNDS
+                    )
             backend = env.backend()
             start = [backend.food_centre(name=name) for name in backend.cube_names]
             row: dict[str, object] = {
@@ -308,6 +331,7 @@ def main() -> None:
                 "params": list(args.params),
                 "start_kind": backend.start_kind(),
                 "plate_tuck": args.plate_tuck,
+                "uniform_draw": args.uniform_draw,
                 "jitter_scale": args.jitter_scale,
                 "final_sweep_speed": args.final_sweep_speed,
                 "start_y": [round(y, 4) for _, y in start],
