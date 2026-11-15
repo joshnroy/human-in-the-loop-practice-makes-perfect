@@ -127,6 +127,8 @@ class Tossing3DPomdpMethod(EesMethod):
     # grounds against every possible atom, so on Sweeping 12,496 of 12,513 groundings
     # name a food order the rack's fixed FoodOrder chain never allows. Off by default.
     pomdp_prune_static_groundings: bool = False
+    # `--pomdp-practice-skills`: plan only with these skills' groundings (None: all).
+    pomdp_practice_skills: frozenset[str] | None = None
     pomdp_observation_probability_weight: float = Field(default=0.1, ge=0.0, allow_inf_nan=False)
     pomdp_draw_scope: DrawScope = "node"
     pomdp_determinized_variant: DeterminizedVariant = "algorithm3"
@@ -487,21 +489,32 @@ class Tossing3DPomdpMethod(EesMethod):
     def static_predicates(self) -> frozenset[str]:
         return self._static_predicates
 
+    @staticmethod
+    def practice_skill_groundings(
+        *, ground_skills: tuple[GroundSkill, ...], names: frozenset[str] | None
+    ) -> tuple[GroundSkill, ...]:
+        """The groundings of the skills in `names`; all of them when `names` is None."""
+        if names is None:
+            return ground_skills
+        return tuple(ground for ground in ground_skills if ground.skill.name in names)
+
     def prune_static_groundings(self, *, true_atoms: frozenset[GroundAtom]) -> None:
         """Under `pomdp_prune_static_groundings`, give the model only the groundings
         whose static preconditions all hold in `true_atoms`: no skill changes a static
         atom, so the others can never apply. Redone whenever the static atoms differ
         (a reset that is not a skill could move them); the model is rebuilt with every
         field it had and keeps its random stream."""
-        if not self.pomdp_prune_static_groundings:
+        if not self.pomdp_prune_static_groundings and self.pomdp_practice_skills is None:
             return
-        static = self._static_predicates
+        static = self._static_predicates if self.pomdp_prune_static_groundings else frozenset()
         live = frozenset(atom for atom in true_atoms if atom.predicate.name in static)
         if live == self._pruned_for:
             return
         kept = tuple(
             ground
-            for ground in self._all_ground_skills
+            for ground in self.practice_skill_groundings(
+                ground_skills=self._all_ground_skills, names=self.pomdp_practice_skills
+            )
             if all(atom in live for atom in ground.preconditions if atom.predicate.name in static)
         )
         old = self._pomdp_model

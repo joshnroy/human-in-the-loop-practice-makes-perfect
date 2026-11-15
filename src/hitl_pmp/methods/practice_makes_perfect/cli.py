@@ -727,6 +727,14 @@ class Tossing3DPomdpCli(EesCli):
             "practice skill changes) hold in the current scene; the rest can never apply.",
         )
         parser.add_argument(
+            "--pomdp-practice-skills",
+            nargs="+",
+            default=None,
+            metavar="SKILL",
+            help="Plan only with these skills' groundings (robot and human skills alike); "
+            "default: all.",
+        )
+        parser.add_argument(
             "--pomdp-deep-tie-tolerance",
             type=float,
             default=0.0,
@@ -1006,6 +1014,9 @@ class Tossing3DPomdpCli(EesCli):
                     heuristic=args.pomdp_value_bound_heuristic,
                 ),
                 pomdp_prune_static_groundings=args.pomdp_prune_static_groundings,
+                pomdp_practice_skills=(
+                    frozenset(args.pomdp_practice_skills) if args.pomdp_practice_skills else None
+                ),
                 pomdp_draw_scope=args.pomdp_draw_scope,
                 pomdp_determinized_variant=args.pomdp_determinized_variant,
                 pomdp_num_rollouts=args.pomdp_num_rollouts,
