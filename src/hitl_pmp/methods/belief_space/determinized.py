@@ -277,6 +277,9 @@ class DeterminizedAStarPlanner(
                     iteration=iterations,
                     depth=current_node.diagnostic_info.depth,
                     g=current_node.g,
+                    priority=(
+                        current_node.g if current_node.priority is None else current_node.priority
+                    ),
                     frontier_size_after_pop=len(open_nodes),
                     skipped_already_closed=current_node.cache_info.key in closed,
                     skipped_stale=self.strictly_improves(
@@ -522,6 +525,15 @@ class DeterminizedAStarPlanner(
                         spent=next_spent,
                         g=next_path_cost,
                     )
+                    if trace is not None and self.log_full_search_tree:
+                        order = next_path_cost if priority is None else priority
+                        trace.record(
+                            event="tree_enqueue",
+                            node=child_search_node_id,
+                            g=next_path_cost,
+                            h=next_path_cost - order,
+                            priority=order,
+                        )
                     cost[key] = next_path_cost
                     if key in closed:
                         closed.remove(key)
