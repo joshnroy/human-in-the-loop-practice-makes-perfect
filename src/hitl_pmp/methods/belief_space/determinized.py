@@ -11,7 +11,7 @@ import heapq
 import math
 import time
 from collections.abc import Callable, Iterator
-from typing import Any, get_args
+from typing import Any, ClassVar, get_args
 
 import numpy as np
 
@@ -40,6 +40,10 @@ class DeterminizedAStarPlanner(
     """Algorithm-3 search using the module's generic heuristic."""
 
     name = "determinized_astar"
+    # Opt-in (Josh, 2026-11-15): read the value-bound heuristic off the parent's belief,
+    # before the imagined outcome, so an imagined success cannot raise how optimistic the
+    # open list is about that route. Off reads it off each child's own belief.
+    HEURISTIC_FROM_PARENT: ClassVar[bool] = False
 
     def __init__(
         self,
@@ -520,7 +524,11 @@ class DeterminizedAStarPlanner(
                 ):
                     priority = self.priority(
                         model=model,
-                        belief_state=next_belief,
+                        belief_state=(
+                            current_node.belief.belief_state
+                            if DeterminizedAStarPlanner.HEURISTIC_FROM_PARENT
+                            else next_belief
+                        ),
                         budgets=budgets,
                         spent=next_spent,
                         g=next_path_cost,

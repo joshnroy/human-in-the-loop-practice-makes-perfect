@@ -7,6 +7,7 @@ from typing import Any, get_args
 from hitl_pmp.cli_protocols import EnvironmentCli
 from hitl_pmp.core.method.skill_provider import SkillProvider
 from hitl_pmp.core.practice_costs import SkillStepCosts
+from hitl_pmp.methods.belief_space.determinized import DeterminizedAStarPlanner
 from hitl_pmp.methods.belief_space.practice_domain import (
     SWEEP_OFF_SHELF_DOMAIN,
     TOSSING3D_DOMAIN,
@@ -539,11 +540,15 @@ class Tossing3DPomdpCli(EesCli):
     """Belief-space practice selection for the registered 3D manipulation domains."""
 
     @staticmethod
-    def set_deep_tie_tolerance(*, tolerance: float, heuristic: bool) -> bool:
-        """Set the open list's deep tie tolerance for this run; returns `heuristic`."""
+    def set_deep_tie_tolerance(
+        *, tolerance: float, heuristic: bool, from_parent: bool = False
+    ) -> bool:
+        """Set the open list's deep tie tolerance and whether the value-bound heuristic is
+        read off the parent's belief, for this run; returns `heuristic`."""
         if tolerance < 0.0:
             raise ValueError("--pomdp-deep-tie-tolerance must be >= 0")
         DeterminizedSearchQueueEntry.DEEP_TIE_TOLERANCE = tolerance
+        DeterminizedAStarPlanner.HEURISTIC_FROM_PARENT = from_parent
         return heuristic
 
     # The practice domain for each supported environment CLI, by class name: a
@@ -733,6 +738,13 @@ class Tossing3DPomdpCli(EesCli):
             metavar="SKILL",
             help="Plan only with these skills' groundings (robot and human skills alike); "
             "default: all.",
+        )
+        parser.add_argument(
+            "--pomdp-heuristic-from-parent",
+            action="store_true",
+            help="Determinized A* with --pomdp-value-bound-heuristic: read the heuristic off "
+            "the parent's belief, before the imagined outcome, so both outcome children "
+            "of a try share it. Off (the default) reads it off each child's belief.",
         )
         parser.add_argument(
             "--pomdp-deep-tie-tolerance",
@@ -1012,6 +1024,7 @@ class Tossing3DPomdpCli(EesCli):
                 pomdp_value_bound_heuristic=Tossing3DPomdpCli.set_deep_tie_tolerance(
                     tolerance=args.pomdp_deep_tie_tolerance,
                     heuristic=args.pomdp_value_bound_heuristic,
+                    from_parent=args.pomdp_heuristic_from_parent,
                 ),
                 pomdp_prune_static_groundings=args.pomdp_prune_static_groundings,
                 pomdp_practice_skills=(
