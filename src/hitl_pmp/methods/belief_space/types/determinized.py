@@ -1,6 +1,7 @@
 """Types used by determinized belief-space search."""
 
-from typing import Generic, Literal
+import math
+from typing import ClassVar, Generic, Literal
 
 from pydantic import BaseModel, ConfigDict
 
@@ -79,6 +80,9 @@ class DeterminizedSearchQueueEntry(
     diagnostic_info: DeterminizedNodeDiagnosticInfo
     cache_info: DeterminizedNodeCacheInfo
     path_recovery_info: DeterminizedPathRecoveryInfo[ActionT]
+    # `--pomdp-deep-tie-tolerance`: priorities on a grid this coarse count as tied, and
+    # the deeper node goes first among them. 0 keeps the order below. Set once per run.
+    DEEP_TIE_TOLERANCE: ClassVar[float] = 0.0
 
     def __lt__(self, other: object, /) -> bool:  # noqa: PLR0917
         """Path cost on the shared grid, then insertion order: two paths of equal cost
@@ -87,6 +91,17 @@ class DeterminizedSearchQueueEntry(
             return NotImplemented
         mine = self.g if self.priority is None else self.priority
         theirs = other.g if other.priority is None else other.priority
+        tolerance = DeterminizedSearchQueueEntry.DEEP_TIE_TOLERANCE
+        if tolerance > 0.0 and math.isfinite(mine) and math.isfinite(theirs):
+            return (
+                round(mine / tolerance),
+                -self.diagnostic_info.depth,
+                self.cache_info.queue_sequence,
+            ) < (
+                round(theirs / tolerance),
+                -other.diagnostic_info.depth,
+                other.cache_info.queue_sequence,
+            )
         return (ValueResolution.rank(value=mine), self.cache_info.queue_sequence) < (
             ValueResolution.rank(value=theirs),
             other.cache_info.queue_sequence,

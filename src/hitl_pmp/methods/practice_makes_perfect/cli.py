@@ -21,7 +21,11 @@ from hitl_pmp.methods.belief_space.rewarded_routes_domain import RewardedRoutesP
 from hitl_pmp.methods.belief_space.skill_plans_domain import SkillPlansPracticeDomain
 from hitl_pmp.methods.belief_space.tossing3d_method import Tossing3DPomdpMethod
 from hitl_pmp.methods.belief_space.types.competence_evidence import CompetenceEvidence
-from hitl_pmp.methods.belief_space.types.determinized import DeterminizedVariant, DrawScope
+from hitl_pmp.methods.belief_space.types.determinized import (
+    DeterminizedSearchQueueEntry,
+    DeterminizedVariant,
+    DrawScope,
+)
 from hitl_pmp.methods.belief_space.types.practice_example_source import PracticeExampleSource
 from hitl_pmp.sampler_draws import SamplerDrawRecorder
 
@@ -534,6 +538,14 @@ class EesCli:
 class Tossing3DPomdpCli(EesCli):
     """Belief-space practice selection for the registered 3D manipulation domains."""
 
+    @staticmethod
+    def set_deep_tie_tolerance(*, tolerance: float, heuristic: bool) -> bool:
+        """Set the open list's deep tie tolerance for this run; returns `heuristic`."""
+        if tolerance < 0.0:
+            raise ValueError("--pomdp-deep-tie-tolerance must be >= 0")
+        DeterminizedSearchQueueEntry.DEEP_TIE_TOLERANCE = tolerance
+        return heuristic
+
     # The practice domain for each supported environment CLI, by class name: a
     # method-CLI never imports an environment.
     DOMAINS: dict[str, PracticeDomain | Callable[[SkillProvider], PracticeDomain]] = {
@@ -713,6 +725,14 @@ class Tossing3DPomdpCli(EesCli):
             default=False,
             help="Plan only with groundings whose static preconditions (on predicates no "
             "practice skill changes) hold in the current scene; the rest can never apply.",
+        )
+        parser.add_argument(
+            "--pomdp-deep-tie-tolerance",
+            type=float,
+            default=0.0,
+            help="Determinized A* only: open-list priorities within this tolerance count "
+            "as tied, and the deeper node is expanded first. 0 (the default) keeps "
+            "insertion order among exact ties only.",
         )
         parser.add_argument(
             "--pomdp-value-bound-heuristic",
@@ -981,7 +1001,10 @@ class Tossing3DPomdpCli(EesCli):
                 pomdp_plan_beyond_session=args.pomdp_plan_beyond_session,
                 pomdp_observation_probability_weight=args.pomdp_observation_probability_weight,
                 pomdp_log_full_search_tree=args.pomdp_log_full_search_tree,
-                pomdp_value_bound_heuristic=args.pomdp_value_bound_heuristic,
+                pomdp_value_bound_heuristic=Tossing3DPomdpCli.set_deep_tie_tolerance(
+                    tolerance=args.pomdp_deep_tie_tolerance,
+                    heuristic=args.pomdp_value_bound_heuristic,
+                ),
                 pomdp_prune_static_groundings=args.pomdp_prune_static_groundings,
                 pomdp_draw_scope=args.pomdp_draw_scope,
                 pomdp_determinized_variant=args.pomdp_determinized_variant,
