@@ -90,6 +90,8 @@ def test_environments_registry_is_exactly_the_surviving_domains() -> None:
         "tossingroom",
         # Not a fork: a toy with no physics, two routes to one goal.
         "tworoutes",
+        # Not a fork: the Deliberate Practice paper's Cleanup, as a parameterised surrogate.
+        "cleanup",
     }
 
 
