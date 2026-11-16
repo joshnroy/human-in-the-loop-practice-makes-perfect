@@ -46,6 +46,7 @@ from hitl_pmp.core.problem.problem import Problem
 from hitl_pmp.core.problem.tasks.types import Predicate
 from hitl_pmp.methods.belief_space.practice_domain import Tossing3DPracticeDomain
 from hitl_pmp.methods.belief_space.rack_serving_domain import RackServingPracticeDomain
+from hitl_pmp.methods.belief_space.rewarded_plans_domain import RewardedPlansPracticeDomain
 from hitl_pmp.methods.belief_space.rewarded_routes_domain import RewardedRoutesPracticeDomain
 from hitl_pmp.methods.belief_space.tossing3d_method import Tossing3DPomdpMethod
 from hitl_pmp.methods.deployment import DeploymentPolicy, SnapshotDeployment
@@ -720,6 +721,18 @@ class DeploymentSnapshot:
                     source_method=source,
                     horizon=domain.deployment_horizon,
                     dp_priors=priors,
+                    curve_priors=method.deploy_curve_priors,
+                    known_curves={
+                        name: (start, rate) for name, start, rate in domain.known_competence_curves
+                    },
+                )
+            elif isinstance(domain, RewardedPlansPracticeDomain):
+                # Deployed as DP deploys: the task MDP solved at the competence the
+                # snapshot's outcomes imply (`--deploy-current-competence`), so DP and
+                # this method differ only in what they chose to practise.
+                policy = DeploymentPolicy(
+                    kind="dp_mdp",
+                    source_method=source,
                     curve_priors=method.deploy_curve_priors,
                     known_curves={
                         name: (start, rate) for name, start, rate in domain.known_competence_curves

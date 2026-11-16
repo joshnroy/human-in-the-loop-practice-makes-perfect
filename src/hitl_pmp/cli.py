@@ -25,6 +25,8 @@ from typing import ClassVar
 
 from hitl_pmp.cli_protocols import EnvironmentCli, MethodCli, StepProtocolEnvironment
 from hitl_pmp.environments.ballring.cli import BallRingCli
+from hitl_pmp.environments.cleanup.cli import CleanupCli
+from hitl_pmp.environments.cleanup.step_protocol import CleanupStepProtocol
 from hitl_pmp.environments.kitchen_recycling3d.cli import KitchenRecyclingCli
 from hitl_pmp.environments.kitchen_recycling3d.step_protocol import KitchenRecyclingStepProtocol
 from hitl_pmp.environments.lightswitch.cli import LightSwitchCli
@@ -84,6 +86,8 @@ ENVIRONMENTS: dict[str, type[EnvironmentCli]] = {
     "tossingroom": TossingRoomCli,
     # A toy with no physics: two routes to one goal, one of which needs a human reset.
     "tworoutes": TwoRoutesCli,
+    # The DP paper's Cleanup, as a parameterised surrogate with no physics.
+    "cleanup": CleanupCli,
 }
 
 
@@ -97,6 +101,7 @@ STEP_PROTOCOL_ENVIRONMENTS: dict[str, type[StepProtocolEnvironment]] = {
     "tossing3d": Tossing3DStepProtocol,
     "tossing3d_real": Tossing3DRealStepProtocol,
     "tworoutes": TwoRoutesStepProtocol,
+    "cleanup": CleanupStepProtocol,
 }
 
 
