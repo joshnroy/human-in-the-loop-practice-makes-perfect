@@ -257,6 +257,24 @@ class EesCli:
             "them do, draw among the tied-best instead of over all candidates. Off "
             "reproduces every earlier run.",
         )
+        parser.add_argument(
+            "--skill-learner",
+            choices=("sampler", "cmaes"),
+            default="sampler",
+            help="How a skill's parameters are learned in practice: the learned sampler, "
+            "or the Deliberate Practice paper's CMA-ES (one candidate per try, "
+            "--cmaes-population tries per generation; deployment runs the mean).",
+        )
+        parser.add_argument(
+            "--cmaes-population",
+            type=int,
+            default=EesMethod.model_fields["cmaes_population"].default,
+        )
+        parser.add_argument(
+            "--cmaes-initial-sigma",
+            type=float,
+            default=EesMethod.model_fields["cmaes_initial_sigma"].default,
+        )
         # Each default is the EesMethod field's; see that field for why it is what it
         # is. Only --reproduce-predicators-practice-target-history defaults on.
         parser.add_argument(
@@ -509,6 +527,9 @@ class EesCli:
             exploration_epsilon=args.exploration_epsilon,
             sampler_max_train_iters=args.sampler_max_train_iters,
             sampler_break_ties_among_best=args.sampler_break_ties_among_best,
+            skill_learner=args.skill_learner,
+            cmaes_population=args.cmaes_population,
+            cmaes_initial_sigma=args.cmaes_initial_sigma,
             goal_pursuit_horizon=args.goal_pursuit_horizon,
             goal_pursuit_init_cycles=args.goal_pursuit_init_cycles,
             goal_pursuit_interval=args.goal_pursuit_interval,
@@ -998,6 +1019,9 @@ class Tossing3DPomdpCli(EesCli):
                 exploration_epsilon=args.exploration_epsilon,
                 sampler_max_train_iters=args.sampler_max_train_iters,
                 sampler_break_ties_among_best=args.sampler_break_ties_among_best,
+                skill_learner=args.skill_learner,
+                cmaes_population=args.cmaes_population,
+                cmaes_initial_sigma=args.cmaes_initial_sigma,
                 goal_pursuit_horizon=args.goal_pursuit_horizon,
                 goal_pursuit_init_cycles=args.goal_pursuit_init_cycles,
                 goal_pursuit_interval=args.goal_pursuit_interval,

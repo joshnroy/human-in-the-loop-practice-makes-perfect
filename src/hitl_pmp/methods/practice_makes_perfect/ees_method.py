@@ -41,6 +41,7 @@ from hitl_pmp.results_writer.jsonl_log import JsonlLog
 from hitl_pmp.sampler_draws import SamplerDrawRecorder
 
 from .always_ask_reset import PARAMETERIZED_SKILL, STOP_ONLY_SESSION, STRANDED, AlwaysAskReset
+from .cmaes_sampler import CmaesSkillSampler
 from .competence_models import OptimisticSkillCompetenceModel
 from .wrapped_sampler import LearnedSkillSampler, SamplerChoice
 
@@ -335,6 +336,13 @@ class EesMethod(Method):
     # Opt-in (Josh, 2026-11-13): `LearnedSkillSampler.sample`'s `break_ties_among_best`,
     # in practice and in evaluation alike. Off reproduces every earlier run.
     sampler_break_ties_among_best: bool = False
+    # Opt-in (Josh, 2026-11-15): how a skill's parameters are learned. "sampler" is the
+    # learned sampler; "cmaes" is the Deliberate Practice paper's CMA-ES
+    # (`CmaesSkillSampler`), shared by every method so they differ only in what they
+    # practise.
+    skill_learner: Literal["sampler", "cmaes"] = "sampler"
+    cmaes_population: int = Field(default=6, ge=2)
+    cmaes_initial_sigma: float = Field(default=0.3, gt=0.0)
 
     _practice_accounting: PracticeAccounting | None = PrivateAttr(default=None)
     _execution_ground_skill: GroundSkill | None = PrivateAttr(default=None)
@@ -1274,6 +1282,14 @@ class EesMethod(Method):
         return candidates, diagnostics
 
     def sampler(self, *, skill_name: str, param_dim: int) -> LearnedSkillSampler:
+        if skill_name not in self._samplers and self.skill_learner == "cmaes":
+            self._samplers[skill_name] = CmaesSkillSampler(
+                skill_name=skill_name,
+                param_dim=param_dim,
+                seed=self.seed,
+                population=self.cmaes_population,
+                initial_sigma=self.cmaes_initial_sigma,
+            )
         if skill_name not in self._samplers:
             self._samplers[skill_name] = LearnedSkillSampler(
                 skill_name=skill_name,

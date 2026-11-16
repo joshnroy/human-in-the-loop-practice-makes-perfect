@@ -2,6 +2,7 @@
 
 import importlib.util
 import json
+import pickle
 from pathlib import Path
 
 import pytest
@@ -59,3 +60,16 @@ def test_dp_plans_for_the_drawer_rewards_and_deploys_its_mdp(*, tmp_path: Path) 
 def test_ours_practises_cleanup_and_deploys_the_same_mdp_policy(*, tmp_path: Path) -> None:
     output = CleanupRun.run(directory=tmp_path, method="pomdp", budget=12, extra=OURS)
     assert policy_kinds(output=output) == ["dp_mdp", "dp_mdp"]
+
+
+def test_cmaes_is_the_learner_a_run_snapshots_when_asked_for(*, tmp_path: Path) -> None:
+    output = CleanupRun.run(
+        directory=tmp_path,
+        method="ees",
+        budget=20,
+        extra=("--evaluation-policy", "method", "--skill-learner", "cmaes"),
+    )
+    snapshot = max(p for p in (output / "snapshots").rglob("*") if p.is_file())
+    payload = pickle.loads(snapshot.read_bytes())
+    assert payload["configuration"]["skill_learner"] == "cmaes"
+    assert {type(s).__name__ for s in payload["samplers"].values()} == {"CmaesSkillSampler"}
