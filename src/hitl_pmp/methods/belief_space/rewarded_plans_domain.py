@@ -5,8 +5,9 @@ Each plan is attempted once and a failed skill ends the task, as an absorbing fa
 does in DP's task MDP, so a set of competences is worth `max_p(reward_p * prod_{s in p}
 competence_s)`: the value the deployed policy that picks the best plan attains."""
 
+from collections import OrderedDict
 from collections.abc import Collection, Mapping
-from typing import Any
+from typing import Any, ClassVar
 
 import numpy as np
 from numpy.typing import NDArray
@@ -58,20 +59,33 @@ class RewardedPlansPracticeDomain(PracticeDomain):
         """The OPTIMISTIC_QUANTILE of min(1, competence + rate * tries_left) over the
         belief, as `RewardedRoutesPracticeDomain.optimistic_policy_value` takes it."""
         if isinstance(belief, WeightedHypothesisBelief):
-            reaches = sorted(
-                (min(1.0, competence + rate * tries_left), probability)
-                for competence, rate, probability in zip(
-                    belief.competences, belief.learning_rates, belief.probabilities, strict=True
-                )
+            values = np.minimum(
+                1.0, np.asarray(belief.competences) + np.asarray(belief.learning_rates) * tries_left
             )
-            mass = 0.0
-            for value, probability in reaches:
-                mass += probability
-                if mass >= OPTIMISTIC_QUANTILE:
-                    return value
-            return reaches[-1][0]
+            order = np.argsort(values, kind="stable")
+            mass = np.cumsum(np.asarray(belief.probabilities)[order])
+            crossing = int(np.searchsorted(mass, OPTIMISTIC_QUANTILE - 1e-12))
+            return float(values[order][min(crossing, len(order) - 1)])
         rows = belief.sample(rng=np.random.default_rng(PLANS_EXPECTATION_SEED), count=512)
         return float(np.quantile(np.minimum(1.0, rows[:, 0] + rows[:, 1] * tries_left), 0.9))
+
+    # A belief's mean, by object: the bound asks for the same belief's mean once per
+    # try count it weighs. The belief is kept with its mean, so an id is never reused
+    # while its entry lives.
+    MEAN_MEMO_SIZE: ClassVar[int] = 4096
+    _mean_memo: ClassVar[OrderedDict[int, tuple[SkillBelief, float]]] = OrderedDict()
+
+    @staticmethod
+    def mean_of(*, belief: SkillBelief) -> float:
+        memo = RewardedPlansPracticeDomain._mean_memo
+        entry = memo.get(id(belief))
+        if entry is not None and entry[0] is belief:
+            return entry[1]
+        mean = belief.mean_competence()
+        memo[id(belief)] = (belief, mean)
+        while len(memo) > RewardedPlansPracticeDomain.MEAN_MEMO_SIZE:
+            memo.popitem(last=False)
+        return mean
 
     def optimistic_policy_value(
         self,
@@ -87,7 +101,7 @@ class RewardedPlansPracticeDomain(PracticeDomain):
             name: (
                 self.reach(belief=beliefs[name], tries_left=tries_left)
                 if routes is None or name in routes
-                else beliefs[name].mean_competence()
+                else self.mean_of(belief=beliefs[name])
             )
             for name in self.plan_skills()
         }
@@ -123,10 +137,37 @@ class RewardedPlansPracticeDomain(PracticeDomain):
         )
 
     def expected_policy_value(self, *, beliefs: Mapping[str, SkillBelief]) -> float:
-        return float(
+        key = self.value_memo_key(beliefs=beliefs)
+        memo = RewardedPlansPracticeDomain._value_memo
+        if key is not None and (cached := memo.get(key)) is not None:
+            memo.move_to_end(key)
+            return cached
+        value = float(
             self.sample_policy_values(
                 beliefs=beliefs,
                 rng=np.random.default_rng(PLANS_EXPECTATION_SEED),
                 count=ROUTES_EXPECTATION_SAMPLES,
             ).mean()
         )
+        if key is not None:
+            memo[key] = value
+            while len(memo) > RewardedPlansPracticeDomain.VALUE_MEMO_SIZE:
+                memo.popitem(last=False)
+        return value
+
+    # The fixed-seed value is a pure function of each plan skill's weights and
+    # competences (`RewardedRoutesPracticeDomain.value_memo_key`), and a search values
+    # the same beliefs many times.
+    VALUE_MEMO_SIZE: ClassVar[int] = 4096
+    _value_memo: ClassVar[OrderedDict[tuple[object, ...], float]] = OrderedDict()
+
+    def value_memo_key(self, *, beliefs: Mapping[str, SkillBelief]) -> tuple[object, ...] | None:
+        parts: list[object] = [self.plan_rewards]
+        for name in self.plan_skills():
+            belief = beliefs[name]
+            if type(belief) is not WeightedHypothesisBelief:
+                return None
+            parts.append(
+                np.array(belief.probabilities).tobytes() + np.array(belief.competences).tobytes()
+            )
+        return tuple(parts)
