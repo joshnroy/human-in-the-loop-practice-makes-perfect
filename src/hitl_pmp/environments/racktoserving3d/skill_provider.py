@@ -12,8 +12,15 @@ from hitl_pmp.core.problem.tasks.types import Goal, Predicate
 from .environment import RackServingEnvironment
 from .objects import RackServing3DObjects as Objects
 from .predicates import RackServing3DAtoms, RackServing3DPredicates
-from .semantics import HUMAN_BATCH_RETURN, HUMAN_TOOL_RECOVERY
-from .skills import GATHER_AND_SWEEP_BOUNDS, SKILL_IDS
+from .routes import ROUTE_PREDICATES
+from .semantics import HUMAN_BATCH_RETURN, HUMAN_FULL_RESET, HUMAN_TOOL_RECOVERY
+from .skills import (
+    GATHER_AND_SWEEP_BOUNDS,
+    GATHER_BOUNDS,
+    ROUTE_REWARDS,
+    SKILL_IDS,
+    SWEEP_BOUNDS,
+)
 from .skills import RackServing3DSkills as Skills
 
 
@@ -22,10 +29,15 @@ class RackServingSkillProvider(SkillProvider):
     offer_human_reset: bool = True
 
     def skills(self) -> tuple[Skill, ...]:
-        return Skills.robot_skills()
+        return Skills.two_routes_skills() if self.env.two_routes else Skills.robot_skills()
 
     def predicates(self) -> tuple[Predicate, ...]:
+        if self.env.two_routes:
+            return (*RackServing3DPredicates.all(), *ROUTE_PREDICATES)
         return RackServing3DPredicates.all()
+
+    def goal_rewards(self) -> dict[str, float]:
+        return dict(ROUTE_REWARDS) if self.env.two_routes else {}
 
     def types(self) -> tuple[Type, ...]:
         return Objects.all_types()
@@ -34,9 +46,10 @@ class RackServingSkillProvider(SkillProvider):
         return Objects.all_objects()
 
     def sample_params(self, *, ground_skill: GroundSkill, rng: np.random.Generator) -> np.ndarray:
-        if ground_skill.skill != Skills.GATHER_AND_SWEEP:
+        bounds = RackServingActions.BOUNDS.get(ground_skill.skill.name)
+        if bounds is None:
             return np.zeros(0)
-        return np.array([rng.uniform(lower, upper) for lower, upper in GATHER_AND_SWEEP_BOUNDS])
+        return np.array([rng.uniform(lower, upper) for lower, upper in bounds])
 
     def compute_action(
         self, *, ground_skill: GroundSkill, params: np.ndarray, state: State
@@ -47,6 +60,12 @@ class RackServingSkillProvider(SkillProvider):
     def human_cube_bin_reset_skills(self) -> tuple[GroundSkill, ...]:
         if not self.offer_human_reset or self.env.config.mode == "deployment":
             return ()
+        if self.env.two_routes:
+            return (
+                GroundSkill(
+                    skill=Skills.HUMAN_FULL_RESET, objects=(Objects.robot, Objects.scraper)
+                ),
+            )
         batch, tool = Skills.human_skills(mode=self.env.config.mode)
         return (
             GroundSkill(
@@ -61,7 +80,7 @@ class RackServingSkillProvider(SkillProvider):
 
     def movables_reset_destination(self, *, ground_skill: GroundSkill) -> str | None:
         name = ground_skill.skill.name
-        if name not in (HUMAN_BATCH_RETURN, HUMAN_TOOL_RECOVERY):
+        if name not in (HUMAN_BATCH_RETURN, HUMAN_TOOL_RECOVERY, HUMAN_FULL_RESET):
             return None
         if self.env.config.mode == "deployment":
             raise PermissionError("human interventions are training-only")
@@ -71,26 +90,45 @@ class RackServingSkillProvider(SkillProvider):
 
 
 class RackServingActions:
-    """Encode [robot skill ID, food index, squeeze s m, gather delta m, sweep depth d m]."""
+    """Encode [robot skill ID, food index, squeeze s m, gather delta m, sweep depth d m].
+
+    `--two-routes`' Gather fills (s, delta) and leaves d zero; a sweep fills only d.
+    """
+
+    BOUNDS: ClassVar[dict[str, tuple[tuple[float, float], ...]]] = {
+        "GatherAndSweep": GATHER_AND_SWEEP_BOUNDS,
+        "Gather": GATHER_BOUNDS,
+        "Sweep3": SWEEP_BOUNDS,
+        "Sweep5": SWEEP_BOUNDS,
+    }
+    SLOTS: ClassVar[dict[str, slice]] = {
+        "GatherAndSweep": slice(0, 3),
+        "Gather": slice(0, 2),
+        "Sweep3": slice(2, 3),
+        "Sweep5": slice(2, 3),
+    }
 
     @staticmethod
     def encode(*, ground_skill: GroundSkill, params: np.ndarray) -> Action:
         skill = ground_skill.skill
-        if skill.name in (HUMAN_BATCH_RETURN, HUMAN_TOOL_RECOVERY):
+        if skill.name in (HUMAN_BATCH_RETURN, HUMAN_TOOL_RECOVERY, HUMAN_FULL_RESET):
             raise PermissionError("human interventions are not robot actions")
-        if skill not in Skills.robot_skills():
+        if skill not in Skills.robot_skills() and skill not in Skills.two_routes_skills():
             raise ValueError(f"unknown rack-serving robot skill: {skill.name}")
         params = np.asarray(params, dtype=float)
         if params.shape != (skill.param_dim,) or not np.isfinite(params).all():
             raise ValueError(f"{skill.name} requires {skill.param_dim} finite parameters")
         continuous = np.zeros(3)
-        if skill == Skills.GATHER_AND_SWEEP:
+        bounds = RackServingActions.BOUNDS.get(skill.name)
+        if bounds is not None:
             if any(
                 not lower <= value <= upper
-                for value, (lower, upper) in zip(params, GATHER_AND_SWEEP_BOUNDS, strict=True)
+                for value, (lower, upper) in zip(params, bounds, strict=True)
             ):
-                raise ValueError("GatherAndSweep s/delta/d are outside the declared bounds")
-            continuous = params
+                if skill == Skills.GATHER_AND_SWEEP:
+                    raise ValueError("GatherAndSweep s/delta/d are outside the declared bounds")
+                raise ValueError(f"{skill.name} parameters are outside the declared bounds")
+            continuous[RackServingActions.SLOTS[skill.name]] = params
         food_index = 0
         if skill in (Skills.PICK_FOOD, Skills.PLACE_FOOD_ON_TRAY, Skills.RETURN_FOOD_TO_RACK):
             food_index = Objects.food.index(ground_skill.objects[1])

@@ -532,7 +532,11 @@ class Tossing3DPomdpCli(EesCli):
         "SweepOffShelf3DCli": SWEEP_OFF_SHELF_DOMAIN,
         # The kitchen is Tossing3D re-flavoured: the same skills, so the same domain.
         "KitchenRecyclingCli": TOSSING3D_DOMAIN,
-        "RackServingCli": RACK_SERVING_DOMAIN,
+        "RackServingCli": lambda provider: (
+            RewardedRoutesPracticeDomain.from_provider(provider=provider)
+            if provider.goal_rewards()
+            else RACK_SERVING_DOMAIN
+        ),
         # Built from the provider: the routes and their rewards are the domain's flags.
         "TwoRoutesCli": lambda provider: RewardedRoutesPracticeDomain.from_provider(
             provider=provider

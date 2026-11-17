@@ -20,7 +20,7 @@ from .environment import RackServingEnvironment
 from .objects import RackServing3DObjects as Objects
 from .problem import RackServingProblem
 from .recording import RackServingReplayRenderer
-from .semantics import HUMAN_BATCH_RETURN, HUMAN_TOOL_RECOVERY
+from .semantics import HUMAN_BATCH_RETURN, HUMAN_FULL_RESET, HUMAN_TOOL_RECOVERY
 from .skill_provider import RackServingSkillProvider
 
 
@@ -71,6 +71,7 @@ class RackServingStepProtocol(SimulatedStepProtocolHooks):
             "canonical_seed": env.canonical_seed,
             "skill_step_limit": env.skill_step_limit,
             "test_env_seed_offset": args.test_env_seed_offset,
+            **({"two_routes": True} if env.two_routes else {}),
         }
         state: Callable[[], dict[str, list[float]]] = functools.partial(
             RackServingStepProtocol.live_state, env=env
@@ -117,6 +118,7 @@ class RackServingStepProtocol(SimulatedStepProtocolHooks):
         return {
             HUMAN_BATCH_RETURN: HUMAN_BATCH_RETURN,
             HUMAN_TOOL_RECOVERY: HUMAN_TOOL_RECOVERY,
+            HUMAN_FULL_RESET: HUMAN_FULL_RESET,
         }
 
     @staticmethod
@@ -127,8 +129,8 @@ class RackServingStepProtocol(SimulatedStepProtocolHooks):
     def goal_check(*, problem: Problem, task: Task) -> Callable[[], bool]:
         """Use the same live rack verdict as skill-step evaluation, not KINDER's shelf goal."""
         del task
-        backend = RackServingStepProtocol.env(problem=problem).backend()
-        return lambda: bool(backend.task_succeeded())
+        env = RackServingStepProtocol.env(problem=problem)
+        return lambda: bool(env.task_succeeded())
 
     @staticmethod
     def interrupted(*, problem: Problem, action: Action) -> None:

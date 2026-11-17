@@ -38,6 +38,12 @@ class RackServingCli:
         parser.add_argument("--test-env-seed-offset", type=int, default=10000)
         parser.add_argument("--human-reset", action=argparse.BooleanOptionalAction, default=True)
         parser.add_argument(
+            "--two-routes",
+            action="store_true",
+            help="Serving as the chained toy: two routes, Sweep3 alone or Gather then "
+            "Sweep5, each priced by the dumplings it serves; no pick or place.",
+        )
+        parser.add_argument(
             "--record-motion",
             choices=list(SweepOffShelf3DCli.MOTION_SCOPES),
             default="off",
@@ -63,6 +69,7 @@ class RackServingCli:
             config=config,
             canonical_seed=args.canonical_seed,
             scene_bg=args.scene_bg,
+            two_routes=getattr(args, "two_routes", False),
             skill_step_limit=args.skill_step_limit,
             motion_recording=practice if mode == "training" else evaluation,
         )

@@ -19,6 +19,8 @@ from .food import RackFoodController
 from .objects import RackServing3DObjects as Objects
 from .pick_plannable import RackPickPlannable
 from .predicates import AbstractAtom
+from .routes import GATHERED, SERVED, SWEEP_ROUTES, RackRoutes
+from .semantics import HUMAN_BATCH_RETURN, HUMAN_FULL_RESET, HUMAN_TOOL_RECOVERY
 from .skills import SKILL_IDS
 
 HUMAN_RETURN_SETTLE_STEPS = 20
@@ -27,6 +29,9 @@ HUMAN_RETURN_SETTLE_STEPS = 20
 class RackServingEnvironment(SweepOffShelf3DEnvironment):
     config: RackServingConfig = Field(default_factory=RackServingConfig)
     scene_bg: bool = False
+    # `--two-routes`: Serving as the chained toy, its two routes Sweep3 and
+    # Gather -> Sweep5 (`routes.py`).
+    two_routes: bool = False
     robot: ClassVar[Object] = Objects.robot
     cubes: ClassVar[tuple[Object, ...]] = Objects.food
     wiper: ClassVar[Object] = Objects.scraper
@@ -38,6 +43,8 @@ class RackServingEnvironment(SweepOffShelf3DEnvironment):
     # PickFood planning refusals by food name, kept for the life of this instance
     # (see `pick_plannable.py`).
     _pick_refusals: dict[str, PickRefusal] = PrivateAttr(default_factory=dict)
+    # `--two-routes`: the ServedBy* predicate of the sweep that served, until a reset.
+    _served_by: str | None = PrivateAttr(default=None)
 
     def backend(self) -> RackServingBackend:
         if self._backend is None:
@@ -56,6 +63,7 @@ class RackServingEnvironment(SweepOffShelf3DEnvironment):
         self.rack_controllers().initialize()
         backend._time_origin = float(backend.data().time)
         self._human_events = []
+        self._served_by = None
         self.current_state = self._observed_state(seed=seed, steps_taken=0)
         return self.current_state
 
@@ -64,6 +72,8 @@ class RackServingEnvironment(SweepOffShelf3DEnvironment):
         atoms = backend.abstract_atoms() | RackPickPlannable.atoms(
             backend=backend, refusals=self._pick_refusals
         )
+        if self.two_routes:
+            atoms |= self._route_atoms()
         features = backend.features()
         data = {obj: features[obj.name] for obj in Objects.all_objects()}
         data[Objects.scene] = np.array(
@@ -71,6 +81,26 @@ class RackServingEnvironment(SweepOffShelf3DEnvironment):
             dtype=float,
         )
         return SweepOffShelf3DState(data=data, abstract_atoms=atoms)
+
+    def _route_atoms(self) -> frozenset[AbstractAtom]:
+        backend, controllers = self.backend(), self.rack_controllers()
+        atoms: set[AbstractAtom] = set()
+        geometry = controllers.stroke_geometry()
+        if RackRoutes.gathered(
+            on_rack_corners=[backend.corners(name=name) for name in controllers.on_rack()],
+            center_y=geometry["plate_center_y"],
+            blade_width=geometry["blade_width"],
+        ):
+            atoms.add((GATHERED.name, ()))
+        if self._served_by is not None:
+            atoms |= {(SERVED.name, ()), (self._served_by, ())}
+        return frozenset(atoms)
+
+    def task_succeeded(self) -> bool:
+        """`--two-routes`: a route served; otherwise every dumpling settled on the plate."""
+        if self.two_routes:
+            return self._served_by is not None
+        return self.backend().task_succeeded()
 
     def _bookkeeping(self) -> tuple[int, int]:
         state = self.get_current_state()
@@ -113,6 +143,15 @@ class RackServingEnvironment(SweepOffShelf3DEnvironment):
                 controllers.gather_and_sweep(
                     s=float(values[2]), delta=float(values[3]), d=float(values[4])
                 )
+            elif self.two_routes and skill_id == SKILL_IDS["Gather"]:
+                controllers.gather(s=float(values[2]), delta=float(values[3]))
+            elif self.two_routes and skill_id in (SKILL_IDS["Sweep3"], SKILL_IDS["Sweep5"]):
+                controllers.sweep(d=float(values[4]))
+                route = "Sweep3" if skill_id == SKILL_IDS["Sweep3"] else "Sweep5"
+                if RackRoutes.served(
+                    locations=[backend.location(name=name) for name in backend.cube_names]
+                ):
+                    self._served_by = SWEEP_ROUTES[route]
             elif skill_id == SKILL_IDS["ReturnScraper"]:
                 controllers.return_scraper()
             elif skill_id == SKILL_IDS["PickFood"]:
@@ -186,6 +225,13 @@ class RackServingEnvironment(SweepOffShelf3DEnvironment):
     def reset_movables(self, *, destination: str | None = None) -> bool:
         backend = self.backend()
         seed, count = self._bookkeeping()
+        if destination == HUMAN_FULL_RESET and self.two_routes:
+            # The dumplings first: tool recovery refuses while food is held.
+            self.reset_movables(destination=HUMAN_BATCH_RETURN)
+            self.reset_movables(destination=HUMAN_TOOL_RECOVERY)
+            self._served_by = None
+            self.current_state = self._observed_state(seed=seed, steps_taken=count + 1)
+            return True
         if destination not in ("human_batch_return", "human_tool_recovery"):
             raise ValueError("unknown human intervention")
         interventions = backend.ledger.human_interventions

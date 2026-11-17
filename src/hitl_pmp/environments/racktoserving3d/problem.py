@@ -30,10 +30,10 @@ class RackServingProblem(Problem):
         states = [state]
         actions: list[LabeledAction] = []
         for _ in range(self.max_episode_steps()):
-            if self.env.backend().task_succeeded():
+            if self.env.task_succeeded():
                 break
             labeled = policy(state)
             state = self.env.take_action(action=labeled.action)
             actions.append(labeled)
             states.append(state)
-        return self.env.backend().task_succeeded(), [], EpisodeTrace(states=states, actions=actions)
+        return self.env.task_succeeded(), [], EpisodeTrace(states=states, actions=actions)

@@ -14,7 +14,7 @@ from .backend import RackServingBackend
 from .config import RackServingConfig
 from .food import RackFoodController
 from .servo import SweepServo
-from .skills import GATHER_AND_SWEEP_BOUNDS, SWEEP_SPEED_M_S
+from .skills import GATHER_AND_SWEEP_BOUNDS, GATHER_BOUNDS, SWEEP_BOUNDS, SWEEP_SPEED_M_S
 from .stroke import GatherAndSweepPlanner, Stroke
 from .tool import RackScraper, RackShelfSkills
 
@@ -241,81 +241,122 @@ class RackControllers:
 
     def gather_and_sweep(self, *, s: float, delta: float, d: float) -> None:
         """Squeeze toward the plate in two passes, gather from +y then -y, then sweep."""
-        bounds = GATHER_AND_SWEEP_BOUNDS
-        values = (s, delta, d)
+        RackControllers.check_bounds(
+            name="GatherAndSweep", values=(s, delta, d), bounds=GATHER_AND_SWEEP_BOUNDS
+        )
+        geometry, rack_pose = self.begin_transfer(s=s, delta=delta, d=d)
+        with self.feedback():
+            self.gather_strokes(s=s, delta=delta, geometry=geometry, rack_pose=rack_pose)
+            self.sweep_stroke(d=d, geometry=geometry, rack_pose=rack_pose)
+
+    def gather(self, *, s: float, delta: float) -> None:
+        """`--two-routes`' Gather: GatherAndSweep up to, not including, its sweep."""
+        RackControllers.check_bounds(name="Gather", values=(s, delta), bounds=GATHER_BOUNDS)
+        geometry, rack_pose = self.begin_transfer(s=s, delta=delta, d=None)
+        with self.feedback():
+            self.gather_strokes(s=s, delta=delta, geometry=geometry, rack_pose=rack_pose)
+
+    def sweep(self, *, d: float) -> None:
+        """`--two-routes`' Sweep3 and Sweep5: GatherAndSweep's final sweep alone."""
+        RackControllers.check_bounds(name="Sweep", values=(d,), bounds=SWEEP_BOUNDS)
+        geometry, rack_pose = self.begin_transfer(s=None, delta=None, d=d)
+        with self.feedback():
+            self.sweep_stroke(d=d, geometry=geometry, rack_pose=rack_pose)
+
+    @staticmethod
+    def check_bounds(
+        *, name: str, values: tuple[float, ...], bounds: tuple[tuple[float, float], ...]
+    ) -> None:
         if not np.isfinite(values).all() or any(
             not low <= value <= high for value, (low, high) in zip(values, bounds, strict=True)
         ):
-            (s_low, s_high), (delta_low, delta_high), (d_low, d_high) = bounds
-            raise SkillFailed(
-                f"GatherAndSweep requires s [{s_low},{s_high}] m,"
-                f" delta [{delta_low},{delta_high}] m and d [{d_low},{d_high}] m"
-            )
-        backend, shelf, tool = self.backend, self.shelf, self.tool
-        config = backend.config
+            if name == "GatherAndSweep":
+                (s_low, s_high), (delta_low, delta_high), (d_low, d_high) = bounds
+                raise SkillFailed(
+                    f"GatherAndSweep requires s [{s_low},{s_high}] m,"
+                    f" delta [{delta_low},{delta_high}] m and d [{d_low},{d_high}] m"
+                )
+            ranges = ", ".join(f"[{low},{high}]" for low, high in bounds)
+            raise SkillFailed(f"{name} requires parameters in {ranges} m")
+
+    def begin_transfer(
+        self, *, s: float | None, delta: float | None, d: float | None
+    ) -> tuple[dict[str, float], np.ndarray]:
+        """Refuse an empty rack or a closed exit; reset the metrics; measure the geometry
+        and the rack pose every stroke's displacement check is taken against."""
+        backend = self.backend
         if not self.on_rack():
             raise SkillFailed("no food is physically on the rack")
         rack, tray = backend.support(name="rack_0"), backend.support(name="box_0")
         if rack.top_z < tray.top_z or tray.x_max > rack.x_min:
             raise SkillFailed("live rack/tray geometry no longer provides a downward open exit")
         geometry = self.stroke_geometry()
-        squeeze = GatherAndSweepPlanner.squeeze(s=s, **geometry)
+        if s is not None:
+            GatherAndSweepPlanner.squeeze(s=s, **geometry)
         self.metrics = {
             "measured_gap_m": rack.x_min - tray.x_max,
             "rack_top_m": rack.top_z,
             "tray_top_m": tray.top_z,
-            "s_m": s,
-            "delta_m": delta,
-            "d_m": d,
+            **({"s_m": s} if s is not None else {}),
+            **({"delta_m": delta} if delta is not None else {}),
+            **({"d_m": d} if d is not None else {}),
             "speed_m_s": SWEEP_SPEED_M_S,
             "max_rack_displacement_m": 0.0,
             "strokes": [],
         }
         rack_pose = np.asarray(backend.core().get_object("rack_0").get_pose()[0]).copy()
+        return geometry, rack_pose
+
+    def gather_strokes(
+        self, *, s: float, delta: float, geometry: dict[str, float], rack_pose: np.ndarray
+    ) -> None:
+        backend, shelf, tool = self.backend, self.shelf, self.tool
+        config = backend.config
+        squeeze = GatherAndSweepPlanner.squeeze(s=s, **geometry)
         stances = self.stances
-        with self.feedback():
-            for index, stroke in enumerate(squeeze):
-                self.push_stroke(
-                    stroke=stroke,
-                    base=stances.rear_base(y=float(stroke.start[1]), config=config),
-                    travel=self.to_rear if index == 0 else lambda: None,
-                    rack_pose=rack_pose,
-                    label=f"squeeze_{'plus' if index == 0 else 'minus'}_y",
-                )
-            names = self.on_rack() or list(backend.cube_names)
-            gather = GatherAndSweepPlanner.gather(
-                food_corners=np.stack([backend.corners(name=name) for name in names]),
-                delta=delta,
-                **geometry,
+        for index, stroke in enumerate(squeeze):
+            self.push_stroke(
+                stroke=stroke,
+                base=stances.rear_base(y=float(stroke.start[1]), config=config),
+                travel=self.to_rear if index == 0 else lambda: None,
+                rack_pose=rack_pose,
+                label=f"squeeze_{'plus' if index == 0 else 'minus'}_y",
             )
-            for side, stroke in zip((1, -1), gather, strict=True):
+        names = self.on_rack() or list(backend.cube_names)
+        gather = GatherAndSweepPlanner.gather(
+            food_corners=np.stack([backend.corners(name=name) for name in names]),
+            delta=delta,
+            **geometry,
+        )
+        for side, stroke in zip((1, -1), gather, strict=True):
 
-                def to_side(*, side: int = side) -> None:
-                    here = shelf.data.qpos[shelf.ba].copy()
-                    route = (
-                        stances.rear_to_side(side=side, start=here, config=config)
-                        if side > 0
-                        else stances.side_to_side(side=side, config=config)
-                    )
-                    for index, waypoint in enumerate(route[:-1]):
-                        tool.move_base(target=waypoint, label=f"gather_route_{index}")
-
-                self.push_stroke(
-                    stroke=stroke,
-                    base=stances.side_base(side=side, config=config),
-                    travel=to_side,
-                    rack_pose=rack_pose,
-                    label=f"gather_{'plus' if side > 0 else 'minus'}_y",
+            def to_side(*, side: int = side) -> None:
+                here = shelf.data.qpos[shelf.ba].copy()
+                route = (
+                    stances.rear_to_side(side=side, start=here, config=config)
+                    if side > 0
+                    else stances.side_to_side(side=side, config=config)
                 )
-            sweep = GatherAndSweepPlanner.sweep(d=d, plate_clear_z=self.plate_clear_z(), **geometry)
+                for index, waypoint in enumerate(route[:-1]):
+                    tool.move_base(target=waypoint, label=f"gather_route_{index}")
 
             self.push_stroke(
-                stroke=sweep,
-                base=stances.rear_base(y=float(sweep.start[1]), config=config),
-                travel=self.to_rear,
+                stroke=stroke,
+                base=stances.side_base(side=side, config=config),
+                travel=to_side,
                 rack_pose=rack_pose,
-                label="sweep",
+                label=f"gather_{'plus' if side > 0 else 'minus'}_y",
             )
+
+    def sweep_stroke(self, *, d: float, geometry: dict[str, float], rack_pose: np.ndarray) -> None:
+        sweep = GatherAndSweepPlanner.sweep(d=d, plate_clear_z=self.plate_clear_z(), **geometry)
+        self.push_stroke(
+            stroke=sweep,
+            base=self.stances.rear_base(y=float(sweep.start[1]), config=self.backend.config),
+            travel=self.to_rear,
+            rack_pose=rack_pose,
+            label="sweep",
+        )
 
     def on_rack(self) -> list[str]:
         backend = self.backend

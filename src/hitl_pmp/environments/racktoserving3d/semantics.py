@@ -17,6 +17,8 @@ FoodLocation = Literal["HoldingFood", "OnTray", "OnRack", "SpilledCounter", "Spi
 HumanIntervention = Literal["human_batch_return", "human_tool_recovery"]
 HUMAN_BATCH_RETURN = "human_batch_return"
 HUMAN_TOOL_RECOVERY = "human_tool_recovery"
+# `--two-routes`: one offering that does both, as the chained toy's one human reset.
+HUMAN_FULL_RESET = "human_full_reset"
 
 
 class FoodMeasurement(BaseModel):

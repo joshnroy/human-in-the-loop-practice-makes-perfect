@@ -30,7 +30,8 @@ from .predicates import (
     SPILLED_COUNTER,
     SPILLED_FLOOR,
 )
-from .semantics import HUMAN_BATCH_RETURN, HUMAN_TOOL_RECOVERY
+from .routes import GATHERED, SERVED, SERVED_BY_CHAIN, SERVED_BY_SWEEP3
+from .semantics import HUMAN_BATCH_RETURN, HUMAN_FULL_RESET, HUMAN_TOOL_RECOVERY
 
 SKILL_IDS = {
     "PickScraper": 0,
@@ -39,6 +40,10 @@ SKILL_IDS = {
     "PickFood": 3,
     "PlaceFoodOnTray": 4,
     "ReturnFoodToRack": 5,
+    # `--two-routes` only: GatherAndSweep cut at its gather/sweep boundary.
+    "Gather": 6,
+    "Sweep5": 7,
+    "Sweep3": 8,
 }
 # GatherAndSweep(s, delta, d): s (m) is how far behind the rack's front edge the two
 # x-squeeze passes stop; delta (m) is how far from the line y = c (the plate centre's
@@ -52,6 +57,12 @@ SKILL_IDS = {
 # made absolute (Josh, 2026-11-04) so a food's size no longer moves them.
 GATHER_AND_SWEEP_BOUNDS = ((0.03, 0.14), (0.005, 0.075), (0.04, 0.12))
 SWEEP_SPEED_M_S = 0.06
+# `--two-routes`: Gather takes GatherAndSweep's (s, delta), each sweep its d.
+GATHER_BOUNDS = GATHER_AND_SWEEP_BOUNDS[:2]
+SWEEP_BOUNDS = GATHER_AND_SWEEP_BOUNDS[2:]
+# `--two-routes`: each route's reward, the mean number of dumplings it served over the
+# episodes in which it served (`scripts/measure_serving_routes.py`).
+ROUTE_REWARDS: dict[str, float] = {"ServedBySweep3": 3.0, "ServedByChain": 5.0}
 _ROBOT = Variable(name="robot", type=Objects.robot_type)
 _FOOD = Variable(name="food", type=Objects.food_type)
 _SCRAPER = Variable(name="scraper", type=Objects.scraper_type)
@@ -87,6 +98,11 @@ _CHAIN = frozenset(
     _atom(predicate=FOOD_ORDER, variables=(first, second))
     for first, second in zip(_SLOTS, _SLOTS[1:], strict=False)
 )
+
+
+_GATHERED = _atom(predicate=GATHERED)
+_SERVED = _atom(predicate=SERVED)
+_SERVED_BY = (_atom(predicate=SERVED_BY_SWEEP3), _atom(predicate=SERVED_BY_CHAIN))
 
 
 class RackServing3DSkills:
@@ -211,6 +227,61 @@ class RackServing3DSkills:
         }),
         param_dim=0,
     )
+
+    # `--two-routes`. No food slot is a parameter: the routes act on the whole rack.
+    GATHER: ClassVar[Skill] = Skill(
+        name="Gather",
+        parameters=(_ROBOT, _SCRAPER),
+        preconditions=frozenset({_HELD_SCRAPER, _ANY_ON}),
+        add_effects=frozenset({_GATHERED}),
+        delete_effects=frozenset(),
+        param_dim=2,
+    )
+    SWEEP5: ClassVar[Skill] = Skill(
+        name="Sweep5",
+        parameters=(_ROBOT, _SCRAPER),
+        preconditions=frozenset({_HELD_SCRAPER, _ANY_ON, _GATHERED}),
+        add_effects=frozenset({_SERVED, _SERVED_BY[1], _ANY_OFF}),
+        delete_effects=frozenset(),
+        param_dim=1,
+    )
+    SWEEP3: ClassVar[Skill] = Skill(
+        name="Sweep3",
+        parameters=(_ROBOT, _SCRAPER),
+        preconditions=frozenset({_HELD_SCRAPER, _ANY_ON}),
+        add_effects=frozenset({_SERVED, _SERVED_BY[0], _ANY_OFF}),
+        delete_effects=frozenset(),
+        param_dim=1,
+    )
+    # Both human operations at once: the dumplings back on the rack, the scraper home.
+    HUMAN_FULL_RESET: ClassVar[Skill] = Skill(
+        name=HUMAN_FULL_RESET,
+        parameters=(_ROBOT, _SCRAPER),
+        preconditions=frozenset({_AWAY}),
+        add_effects=frozenset({_ANY_ON, _HOME, _EMPTY}),
+        delete_effects=frozenset({
+            _ANY_OFF,
+            _HELD_SCRAPER,
+            _AWAY,
+            _atom(predicate=SCRAPER_ON_FLOOR, variables=(_SCRAPER,)),
+            _SERVED,
+            *_SERVED_BY,
+        }),
+        param_dim=0,
+    )
+
+    @staticmethod
+    def two_routes_skills() -> tuple[Skill, ...]:
+        """Gather is listed ahead of PickScraper: a routes domain reads each route's
+        chain by taking, for its unmet preconditions, the first skill that adds one."""
+        skills = RackServing3DSkills
+        return (
+            skills.GATHER,
+            skills.SWEEP5,
+            skills.SWEEP3,
+            skills.PICK_SCRAPER,
+            skills.RETURN_SCRAPER,
+        )
 
     @staticmethod
     def robot_skills() -> tuple[Skill, ...]:

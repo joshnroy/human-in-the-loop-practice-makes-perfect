@@ -4,10 +4,11 @@ import numpy as np
 from pydantic import PrivateAttr
 
 from hitl_pmp.core.problem.tasks.tasks import Tasks
-from hitl_pmp.core.problem.tasks.types import Goal, Task
+from hitl_pmp.core.problem.tasks.types import Goal, GroundAtom, Task
 
 from .environment import RackServingEnvironment
 from .predicates import RackServing3DPredicates
+from .routes import SERVED
 
 SCENE_SEED_LIMIT = 2**31 - 1
 
@@ -27,8 +28,10 @@ class RackServingTasks(Tasks):
         self._test_rng = np.random.default_rng(self.seed + self.test_env_seed_offset)
         self._reset_rng = np.random.default_rng(self.seed + self.reset_start_seed_offset)
 
-    @staticmethod
-    def goal() -> Goal:
+    def goal(self) -> Goal:
+        """`--two-routes`: served by either route; otherwise every dumpling on the plate."""
+        if self.env.two_routes:
+            return Goal(atoms=frozenset({GroundAtom(predicate=SERVED, objects=())}))
         return Goal(atoms=RackServing3DPredicates.goal_atoms())
 
     def sample_train_task(self) -> Task:
