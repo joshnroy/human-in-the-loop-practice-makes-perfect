@@ -5,6 +5,7 @@ beside the robot after `ResetCubeBinSameSide`, the cube tossed into it, and the 
 parked by that toss at the kitchen's edge, within a robot half-width of the mat line.
 """
 
+import contextlib
 import importlib.util
 import json
 from pathlib import Path
@@ -15,6 +16,7 @@ import pytest
 from hitl_pmp.environments.kitchen_recycling3d.domain import KitchenConfig
 from hitl_pmp.environments.kitchen_recycling3d.drive_zone import KitchenDriveZone
 from hitl_pmp.environments.kitchen_recycling3d.environment import KitchenRecycling3DEnvironment
+from hitl_pmp.environments.tossing3d.kinder_backend import BinPourController
 from hitl_pmp.environments.tossing3d.predicates import BIN_ON_GROUND, IN_BIN, ON_GROUND
 
 pytestmark = [
@@ -81,3 +83,59 @@ def test_the_refused_state_now_pours_the_cube_out(*, env):
     assert not IN_BIN.holds(after, (env.cube, env.bin))
     assert ON_GROUND.holds(after, (env.cube,))
     assert BIN_ON_GROUND.holds(after, (env.bin,))
+
+
+def bin_inertial(*, env: KitchenRecycling3DEnvironment) -> tuple[float, np.ndarray, float, float]:
+    """The bin body's mass, inertia and subtree mass, and the world's subtree mass."""
+    sim = env.kinder_backend()._object_centric()._robot_env.sim  # noqa: SLF001
+    model = sim.model.mj_model
+    body = model.body("bin_0").id
+    return (
+        float(model.body_mass[body]),
+        model.body_inertia[body].copy(),
+        float(model.body_subtreemass[body]),
+        float(model.body_subtreemass[0]),
+    )
+
+
+def test_the_bin_weighs_its_dump_mass_only_while_the_robot_dumps_it(*, env, monkeypatch):
+    """1 kg for every toss (a 0.4 kg bin tipped in 45/314 of ours' human resets at c=20),
+    the usual 0.4 kg while `BinPourController` runs, whose dump a heavier bin breaks."""
+    restore_refusal(env=env)
+    before = bin_inertial(env=env)
+    assert before[0] == pytest.approx(1.0)
+    seen: list[tuple[float, float]] = []
+    step = BinPourController.step
+
+    def recording_step(self):  # noqa: PLR0917 - replaces a bound method
+        seen.append((
+            float(self.model.body_mass[self.bin_body]),
+            float(self.model.body_subtreemass[self.bin_body]),
+        ))
+        return step(self)
+
+    monkeypatch.setattr(BinPourController, "step", recording_step)
+    env.take_action(action=np.array([env.pour_bin_id, 0, 0, 0, 0]))
+    assert env.last_skill_error() is None, env.last_skill_error()
+    assert seen
+    assert all(m == pytest.approx(0.4) and sub == pytest.approx(0.4) for m, sub in seen)
+    after = bin_inertial(env=env)
+    assert after[0] == pytest.approx(before[0])
+    np.testing.assert_allclose(after[1], before[1])
+    assert after[2:] == pytest.approx(before[2:])
+
+
+def test_a_failed_dump_still_gives_the_bin_back_its_toss_mass(*, env, monkeypatch):
+    restore_refusal(env=env)
+    before = bin_inertial(env=env)
+
+    def refuse(self, state, params):  # noqa: PLR0917 - the controller protocol's signature
+        raise RuntimeError("refused mid-dump")
+
+    monkeypatch.setattr(BinPourController, "reset", refuse)
+    with contextlib.suppress(RuntimeError):
+        env.kinder_backend().run_pour_bin()
+    after = bin_inertial(env=env)
+    assert after[0] == pytest.approx(before[0])
+    np.testing.assert_allclose(after[1], before[1])
+    assert after[2:] == pytest.approx(before[2:])

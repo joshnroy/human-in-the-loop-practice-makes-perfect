@@ -108,6 +108,9 @@ class RecyclingPickController(PickCubeController):
     # and tripped the planning sim's contact monitor on in-bin picks (kitchen v8).
     BIN_WALL_CLEARANCE = 0.005
 
+    # Base-spot offsets from each face's own direction (`grasp_candidates`).
+    ANGLED_SPOT_DEGREES = (15, 30, 45, -15, -30)
+
     # The last tick's per-joint error to the waypoint then tracked, keyed by that plan
     # and waypoint, so a sign flip toward the same waypoint can be seen.
     _waypoint_error: tuple[tuple[int, int], Any] | None = None
@@ -147,7 +150,24 @@ class RecyclingPickController(PickCubeController):
                 alternatives.append(
                     PickCubeGraspCandidate(face, 0.0, candidate.opening, yaw_offset=-offset)
                 )
+        # The base may also park at angled spots around the cube, as the real robot's
+        # pick swings its stand in 15-degree steps, with the fingers still square to the
+        # face: the base plan keys on `face_quat`, the gripper approach on `grasp_quat`.
+        # A cube pinned between the bin and the drive-zone edge often has no clear spot
+        # straight off any face. -45 is +45 off the neighbouring face, so it is omitted.
+        spots = []
+        for candidate in candidates:
+            yaw = Rotation.from_quat(candidate.face_quat).as_euler("xyz")[2]
+            for degrees in self.ANGLED_SPOT_DEGREES:
+                offset = float(np.deg2rad(degrees))
+                face = tuple(Rotation.from_euler("z", yaw + offset).as_quat())
+                spots.append(
+                    PickCubeGraspCandidate(
+                        face, candidate.tilt, candidate.opening, yaw_offset=-offset
+                    )
+                )
         candidates.extend(alternatives)
+        candidates.extend(spots)
         return candidates
 
     def rescue_sides(self, *args: Any) -> list[Any]:

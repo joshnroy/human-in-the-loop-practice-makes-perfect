@@ -71,7 +71,15 @@ class KitchenConfig(FrozenModel):
         "existing Sprout mats; SKU unverified"
     )
     mat_bounds: tuple[float, float, float, float] = (1.15, -2.5, 3.6, 2.5)
-    kitchen_bounds: tuple[float, float, float, float] = (-1.5, -2.5, 1.15, 2.5)
+    # The drivable kitchen floor runs to the north and south room walls (y = +-3,
+    # `furniture.py`); the west strip x < -1.5 holds the stove and counters. It stopped
+    # 0.5 m short of both walls until 2026-11-30, and a cube that came to rest in that
+    # strip could not be picked: 20 of ours' 314 human resets at c = 20 in Della v13.
+    kitchen_bounds: tuple[float, float, float, float] = (-1.5, -3.0, 1.15, 3.0)
+    # Where task starts and human-reset cube spots are drawn: the floor as it was before
+    # it reached the walls, so widening it changed where the robot may drive, not which
+    # tasks it is given.
+    object_scatter_bounds: tuple[float, float, float, float] = (-1.5, -2.5, 1.15, 2.5)
     layout_measured: bool = False
     crossing_difficulty_demonstrated: bool = False
     robot_radius: float = Field(default=0.40, gt=0)
@@ -80,12 +88,20 @@ class KitchenConfig(FrozenModel):
     # 0cad3efea `conf/toss_cycles.yaml` `bin:`: rim footprint (length along the bin's own
     # x) and rim height from the spec sheet, wall 5 mm. The walls taper to `bin_base`,
     # fitted in the ceiling camera (IoU 0.915) and not yet pinned exactly. That config
-    # gives no mass, so the simulated mass stays the kitchen's.
+    # gives no mass, so the simulated mass is the kitchen's own choice.
     bin_outside: tuple[float, float, float] = (0.365, 0.26, 0.384)
     bin_base: tuple[float, float] = (0.29, 0.19)
     bin_position: tuple[float, float, float] = (2.05, 0.0, 0.0)
     simulation_wall: float = Field(default=0.005, gt=0)
-    simulation_bin_mass: float = Field(default=0.4, gt=0)
+    # A deliberate simulation concession (Josh, 2026-11-30), not a measured mass. At 0.4
+    # kg the bin tipped when a toss hit it, in 45 of ours' 314 human resets at c = 20
+    # (Della v13); at 1 kg it tipped in 0/36 replayed knock-over tosses. But
+    # `BinPourController`'s rim grasp cannot dump a 1 kg bin, and welding the bin to the
+    # hand for the dump did not help, so the bin weighs `simulation_dump_bin_mass` only
+    # while the robot dumps it (`KitchenKinderBackend.run_pour_bin`): 20/20 replayed
+    # dumps then emptied the bin.
+    simulation_bin_mass: float = Field(default=1.0, gt=0)
+    simulation_dump_bin_mass: float = Field(default=0.4, gt=0)
     measured_bin_opening: tuple[float, float] | None = None
     measured_bin_rim: float | None = Field(default=None, gt=0)
     measured_bin_mass: float | None = Field(default=None, gt=0)
@@ -112,9 +128,14 @@ class KitchenConfig(FrozenModel):
 
     @model_validator(mode="after")
     def valid_layout(self) -> KitchenConfig:
-        for bounds in (self.kitchen_bounds, self.mat_bounds):
+        for bounds in (self.kitchen_bounds, self.mat_bounds, self.object_scatter_bounds):
             if not bounds[0] < bounds[2] or not bounds[1] < bounds[3]:
                 raise ValueError("Zone bounds must have positive area")
+        scatter, floor = self.object_scatter_bounds, self.kitchen_bounds
+        if not (floor[0] <= scatter[0] and floor[1] <= scatter[1]) or not (
+            scatter[2] <= floor[2] and scatter[3] <= floor[3]
+        ):
+            raise ValueError("Objects must be scattered on the kitchen floor")
         if self.kitchen_bounds[2] > self.mat_bounds[0]:
             raise ValueError("Kitchen must be separate from the restricted mat zone")
         if min(self.bin_outside) <= 2 * self.simulation_wall:
