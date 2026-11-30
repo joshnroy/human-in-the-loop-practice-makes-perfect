@@ -7,6 +7,7 @@ stubbed, so each step sees exactly the atoms a test names. Both domains, and all
 planners (EES, expectimax, determinized A*) -- the wrapper lives in the shared episode.
 """
 
+import argparse
 from collections.abc import Callable
 from typing import Any
 
@@ -49,6 +50,7 @@ from hitl_pmp.methods.practice_makes_perfect.always_ask_reset import (
     STRANDED,
     AlwaysAskReset,
 )
+from hitl_pmp.methods.practice_makes_perfect.cli import EesCli
 from hitl_pmp.methods.practice_makes_perfect.ees_method import EesMethod, _EesEpisode
 from hitl_pmp.planning.fast_downward import PlanningFailure
 from tests.practice_cost_fixtures import CostFixtures
@@ -720,3 +722,26 @@ def test_the_wrapper_drops_only_the_tossing3d_human_reset_belief(
         if wrapped
         else TOSSING3D_DOMAIN
     )
+
+
+@pytest.mark.parametrize("name", sorted(DOMAINS))
+def test_the_stop_only_session_reset_can_be_turned_off(*, name: str, world: _World) -> None:
+    """Rule 3 off (Josh, 14 Nov 2026, the Tossing v13h runs): a STOP-only session owes
+    no reset, so the wrapper asks once per parameterized attempt like a method without
+    it. The other two triggers are untouched."""
+    del world
+    domain = DOMAINS[name]()
+    domain.method.always_ask_reset = AlwaysAskReset(cost=PRICE, after_stop_only_session=False)
+    assert domain.method.stop_only_session_reset() is None
+    assert _rule(domain=domain).forced == {}
+
+
+def test_the_cli_keeps_the_stop_only_session_reset_on_unless_told_otherwise() -> None:
+    parser = argparse.ArgumentParser()
+    EesCli.add_arguments(parser=parser)
+    default = EesCli.always_ask_reset(args=parser.parse_args(["--always-ask-reset"]))
+    assert default is not None and default.after_stop_only_session
+    off = EesCli.always_ask_reset(
+        args=parser.parse_args(["--always-ask-reset", "--no-always-ask-stop-only-reset"])
+    )
+    assert off is not None and not off.after_stop_only_session

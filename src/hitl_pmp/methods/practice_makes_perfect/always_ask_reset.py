@@ -14,7 +14,8 @@ a reset at three moments:
    with no human reset offered). There is no cap: a reset that does not cure the
    stranding fires again on the next step, and each re-fire is logged with its run
    length so the need for a cap can be judged.
-3. **STOP-only session.** After a practice session whose only act was a STOP. The
+3. **STOP-only session.** After a practice session whose only act was a STOP, unless
+   `after_stop_only_session` is off. The
    session is over, so the step protocol executes this one at the session's end
    (`EesMethod.stop_only_session_reset`); the session stays STOP-only, so it still
    counts toward `repeated_stop`.
@@ -45,6 +46,10 @@ class AlwaysAskReset(BaseModel):
 
     # An explicit price, used only when no practice-cost file prices the reset by name.
     cost: float | None = Field(default=None, ge=0.0, allow_inf_nan=False)
+    # Trigger 3. Off, a STOP-only session owes nothing and the wrapper asks once per
+    # parameterized attempt: the Tossing v13h always-ask runs (Josh, 14 Nov 2026), where
+    # this trigger drove ~216 extra resets per run after STOP-only sessions.
+    after_stop_only_session: bool = True
 
     _owed: bool = PrivateAttr(default=False)
     _skill_attempts: int = PrivateAttr(default=0)
