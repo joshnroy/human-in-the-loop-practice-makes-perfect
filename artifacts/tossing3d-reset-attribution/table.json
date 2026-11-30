@@ -1,0 +1,776 @@
+[
+ {
+  "arm": "exp22c/ModelB-lam3e-6",
+  "seed": 0,
+  "kind": "pomdp",
+  "recorded": 145,
+  "analysed": 145,
+  "d1": 1,
+  "d2": 0,
+  "d3": 136,
+  "gate": 5,
+  "dry": 131,
+  "sole": 116,
+  "d4": 103,
+  "masked": 135,
+  "inferred": 0,
+  "d3_unknown": 0,
+  "d4_classes": {
+   "beside barrier": 1,
+   "open floor": 10,
+   "in bin near wall": 95,
+   "in bin, clear of walls": 13,
+   "beside bin (outside)": 14,
+   "across barrier (gate)": 5,
+   "tipped bin": 7
+  },
+  "dry_by_geometry": {
+   "in bin near wall": 95,
+   "in bin, clear of walls": 13,
+   "beside bin (outside)": 14,
+   "tipped bin": 7,
+   "open floor": 2
+  }
+ },
+ {
+  "arm": "exp22c/ModelB-lam3e-4",
+  "seed": 0,
+  "kind": "pomdp",
+  "recorded": 137,
+  "analysed": 137,
+  "d1": 1,
+  "d2": 0,
+  "d3": 130,
+  "gate": 3,
+  "dry": 127,
+  "sole": 116,
+  "d4": 100,
+  "masked": 129,
+  "inferred": 0,
+  "d3_unknown": 0,
+  "d4_classes": {
+   "beside barrier": 1,
+   "open floor": 6,
+   "in bin near wall": 92,
+   "in bin, clear of walls": 17,
+   "beside bin (outside)": 12,
+   "across barrier (gate)": 2,
+   "tipped bin": 7
+  },
+  "dry_by_geometry": {
+   "in bin near wall": 92,
+   "in bin, clear of walls": 17,
+   "beside bin (outside)": 12,
+   "tipped bin": 6
+  }
+ },
+ {
+  "arm": "exp22c/ModelA-lam3e-6",
+  "seed": 0,
+  "kind": "pomdp",
+  "recorded": 134,
+  "analysed": 134,
+  "d1": 0,
+  "d2": 0,
+  "d3": 115,
+  "gate": 1,
+  "dry": 114,
+  "sole": 103,
+  "d4": 91,
+  "masked": 115,
+  "inferred": 0,
+  "d3_unknown": 0,
+  "d4_classes": {
+   "beside barrier": 1,
+   "open floor": 20,
+   "in bin near wall": 83,
+   "beside bin (outside)": 15,
+   "across barrier (gate)": 1,
+   "tipped bin": 7,
+   "in bin, clear of walls": 7
+  },
+  "dry_by_geometry": {
+   "in bin near wall": 83,
+   "open floor": 2,
+   "beside bin (outside)": 15,
+   "tipped bin": 7,
+   "in bin, clear of walls": 7
+  }
+ },
+ {
+  "arm": "exp22c/EES-gpoff",
+  "seed": 0,
+  "kind": "eessimple",
+  "recorded": 293,
+  "analysed": 266,
+  "d1": 0,
+  "d2": 0,
+  "d3": 265,
+  "gate": 254,
+  "dry": 11,
+  "sole": 11,
+  "d4": 15,
+  "masked": 265,
+  "inferred": 11,
+  "d3_unknown": 1,
+  "d4_classes": {
+   "across barrier (gate)": 244,
+   "open floor": 7,
+   "beside barrier": 5,
+   "tipped bin": 10
+  },
+  "dry_by_geometry": {
+   "open floor": 6,
+   "beside barrier": 5
+  }
+ },
+ {
+  "arm": "exp22c/EES-gpon",
+  "seed": 0,
+  "kind": "eessimple",
+  "recorded": 285,
+  "analysed": 262,
+  "d1": 0,
+  "d2": 0,
+  "d3": 259,
+  "gate": 243,
+  "dry": 16,
+  "sole": 16,
+  "d4": 19,
+  "masked": 259,
+  "inferred": 16,
+  "d3_unknown": 3,
+  "d4_classes": {
+   "across barrier (gate)": 233,
+   "open floor": 9,
+   "beside barrier": 9,
+   "near room wall": 1,
+   "tipped bin": 10
+  },
+  "dry_by_geometry": {
+   "open floor": 6,
+   "beside barrier": 9,
+   "near room wall": 1
+  }
+ },
+ {
+  "arm": "current/EES-scorer",
+  "seed": 0,
+  "kind": "eesev",
+  "recorded": 284,
+  "analysed": 284,
+  "d1": 0,
+  "d2": 0,
+  "d3": 282,
+  "gate": 270,
+  "dry": 12,
+  "sole": 12,
+  "d4": 10,
+  "masked": 282,
+  "inferred": 12,
+  "d3_unknown": 2,
+  "d4_classes": {
+   "across barrier (gate)": 266,
+   "open floor": 8,
+   "tipped bin": 4,
+   "beside barrier": 6
+  },
+  "dry_by_geometry": {
+   "open floor": 6,
+   "beside barrier": 6
+  }
+ },
+ {
+  "arm": "current/EES-sampler",
+  "seed": 0,
+  "kind": "eesev",
+  "recorded": 291,
+  "analysed": 291,
+  "d1": 0,
+  "d2": 0,
+  "d3": 287,
+  "gate": 277,
+  "dry": 10,
+  "sole": 10,
+  "d4": 13,
+  "masked": 287,
+  "inferred": 10,
+  "d3_unknown": 4,
+  "d4_classes": {
+   "across barrier (gate)": 270,
+   "beside barrier": 6,
+   "tipped bin": 7,
+   "open floor": 8
+  },
+  "dry_by_geometry": {
+   "beside barrier": 5,
+   "open floor": 5
+  }
+ },
+ {
+  "arm": "current/astar-scorer",
+  "seed": 0,
+  "kind": "pomdp",
+  "recorded": 69,
+  "analysed": 69,
+  "d1": 0,
+  "d2": 0,
+  "d3": 5,
+  "gate": 4,
+  "dry": 1,
+  "sole": 1,
+  "d4": 1,
+  "masked": 5,
+  "inferred": 0,
+  "d3_unknown": 0,
+  "d4_classes": {
+   "beside barrier": 1,
+   "consecutive reset (no geometry)": 43,
+   "open floor": 20,
+   "across barrier (gate)": 4,
+   "beside bin (outside)": 1
+  },
+  "dry_by_geometry": {
+   "beside bin (outside)": 1
+  }
+ },
+ {
+  "arm": "current/astar-sampler",
+  "seed": 0,
+  "kind": "pomdp",
+  "recorded": 25,
+  "analysed": 25,
+  "d1": 0,
+  "d2": 0,
+  "d3": 1,
+  "gate": 1,
+  "dry": 0,
+  "sole": 0,
+  "d4": 2,
+  "masked": 1,
+  "inferred": 0,
+  "d3_unknown": 0,
+  "d4_classes": {
+   "beside barrier": 2,
+   "consecutive reset (no geometry)": 14,
+   "open floor": 9
+  },
+  "dry_by_geometry": {}
+ },
+ {
+  "arm": "exp22c/ModelB-lam3e-6",
+  "seed": 1,
+  "kind": "pomdp",
+  "recorded": 140,
+  "analysed": 140,
+  "d1": 0,
+  "d2": 0,
+  "d3": 136,
+  "gate": 5,
+  "dry": 131,
+  "sole": 110,
+  "d4": 105,
+  "masked": 136,
+  "inferred": 0,
+  "d3_unknown": 0,
+  "d4_classes": {
+   "across barrier (gate)": 5,
+   "in bin near wall": 100,
+   "beside bin (outside)": 12,
+   "open floor": 6,
+   "in bin, clear of walls": 11,
+   "tipped bin": 5,
+   "near room wall": 1
+  },
+  "dry_by_geometry": {
+   "in bin near wall": 100,
+   "beside bin (outside)": 12,
+   "in bin, clear of walls": 11,
+   "open floor": 2,
+   "tipped bin": 5,
+   "near room wall": 1
+  }
+ },
+ {
+  "arm": "exp22c/ModelB-lam3e-4",
+  "seed": 1,
+  "kind": "pomdp",
+  "recorded": 136,
+  "analysed": 136,
+  "d1": 2,
+  "d2": 0,
+  "d3": 133,
+  "gate": 4,
+  "dry": 129,
+  "sole": 111,
+  "d4": 97,
+  "masked": 131,
+  "inferred": 0,
+  "d3_unknown": 0,
+  "d4_classes": {
+   "across barrier (gate)": 4,
+   "in bin near wall": 93,
+   "beside bin (outside)": 12,
+   "open floor": 5,
+   "in bin, clear of walls": 18,
+   "tipped bin": 4
+  },
+  "dry_by_geometry": {
+   "in bin near wall": 93,
+   "beside bin (outside)": 12,
+   "in bin, clear of walls": 18,
+   "open floor": 2,
+   "tipped bin": 4
+  }
+ },
+ {
+  "arm": "exp22c/ModelA-lam3e-6",
+  "seed": 1,
+  "kind": "pomdp",
+  "recorded": 107,
+  "analysed": 107,
+  "d1": 1,
+  "d2": 1,
+  "d3": 93,
+  "gate": 4,
+  "dry": 89,
+  "sole": 76,
+  "d4": 70,
+  "masked": 93,
+  "inferred": 0,
+  "d3_unknown": 0,
+  "d4_classes": {
+   "across barrier (gate)": 4,
+   "in bin near wall": 67,
+   "beside bin (outside)": 9,
+   "open floor": 15,
+   "in bin, clear of walls": 9,
+   "tipped bin": 3
+  },
+  "dry_by_geometry": {
+   "in bin near wall": 67,
+   "beside bin (outside)": 9,
+   "in bin, clear of walls": 9,
+   "open floor": 2,
+   "tipped bin": 2
+  }
+ },
+ {
+  "arm": "exp22c/EES-gpoff",
+  "seed": 1,
+  "kind": "eessimple",
+  "recorded": 282,
+  "analysed": 260,
+  "d1": 0,
+  "d2": 0,
+  "d3": 259,
+  "gate": 246,
+  "dry": 13,
+  "sole": 13,
+  "d4": 20,
+  "masked": 259,
+  "inferred": 13,
+  "d3_unknown": 1,
+  "d4_classes": {
+   "across barrier (gate)": 235,
+   "tipped bin": 11,
+   "open floor": 5,
+   "beside barrier": 9
+  },
+  "dry_by_geometry": {
+   "open floor": 4,
+   "beside barrier": 9
+  }
+ },
+ {
+  "arm": "exp22c/EES-gpon",
+  "seed": 1,
+  "kind": "eessimple",
+  "recorded": 286,
+  "analysed": 263,
+  "d1": 0,
+  "d2": 0,
+  "d3": 259,
+  "gate": 243,
+  "dry": 16,
+  "sole": 16,
+  "d4": 18,
+  "masked": 259,
+  "inferred": 16,
+  "d3_unknown": 4,
+  "d4_classes": {
+   "across barrier (gate)": 235,
+   "in bin near wall": 2,
+   "open floor": 10,
+   "beside barrier": 8,
+   "tipped bin": 8
+  },
+  "dry_by_geometry": {
+   "open floor": 8,
+   "beside barrier": 7,
+   "in bin near wall": 1
+  }
+ },
+ {
+  "arm": "current/EES-scorer",
+  "seed": 1,
+  "kind": "eesev",
+  "recorded": 289,
+  "analysed": 289,
+  "d1": 0,
+  "d2": 0,
+  "d3": 285,
+  "gate": 272,
+  "dry": 13,
+  "sole": 13,
+  "d4": 11,
+  "masked": 285,
+  "inferred": 13,
+  "d3_unknown": 4,
+  "d4_classes": {
+   "across barrier (gate)": 267,
+   "beside barrier": 6,
+   "open floor": 11,
+   "tipped bin": 5
+  },
+  "dry_by_geometry": {
+   "beside barrier": 5,
+   "open floor": 8
+  }
+ },
+ {
+  "arm": "current/EES-sampler",
+  "seed": 1,
+  "kind": "eesev",
+  "recorded": 282,
+  "analysed": 282,
+  "d1": 0,
+  "d2": 0,
+  "d3": 281,
+  "gate": 271,
+  "dry": 10,
+  "sole": 10,
+  "d4": 9,
+  "masked": 281,
+  "inferred": 10,
+  "d3_unknown": 1,
+  "d4_classes": {
+   "across barrier (gate)": 269,
+   "open floor": 4,
+   "beside barrier": 7,
+   "tipped bin": 2
+  },
+  "dry_by_geometry": {
+   "open floor": 3,
+   "beside barrier": 7
+  }
+ },
+ {
+  "arm": "current/astar-scorer",
+  "seed": 1,
+  "kind": "pomdp",
+  "recorded": 17,
+  "analysed": 17,
+  "d1": 0,
+  "d2": 0,
+  "d3": 1,
+  "gate": 1,
+  "dry": 0,
+  "sole": 0,
+  "d4": 0,
+  "masked": 1,
+  "inferred": 0,
+  "d3_unknown": 0,
+  "d4_classes": {
+   "consecutive reset (no geometry)": 9,
+   "open floor": 6,
+   "beside bin (outside)": 1,
+   "across barrier (gate)": 1
+  },
+  "dry_by_geometry": {}
+ },
+ {
+  "arm": "current/astar-sampler",
+  "seed": 1,
+  "kind": "pomdp",
+  "recorded": 17,
+  "analysed": 17,
+  "d1": 0,
+  "d2": 0,
+  "d3": 1,
+  "gate": 1,
+  "dry": 0,
+  "sole": 0,
+  "d4": 0,
+  "masked": 1,
+  "inferred": 0,
+  "d3_unknown": 0,
+  "d4_classes": {
+   "consecutive reset (no geometry)": 9,
+   "open floor": 6,
+   "beside bin (outside)": 1,
+   "across barrier (gate)": 1
+  },
+  "dry_by_geometry": {}
+ },
+ {
+  "arm": "exp22c/ModelB-lam3e-6",
+  "seed": 2,
+  "kind": "pomdp",
+  "recorded": 144,
+  "analysed": 144,
+  "d1": 1,
+  "d2": 1,
+  "d3": 139,
+  "gate": 10,
+  "dry": 129,
+  "sole": 124,
+  "d4": 100,
+  "masked": 138,
+  "inferred": 0,
+  "d3_unknown": 0,
+  "d4_classes": {
+   "across barrier (gate)": 10,
+   "in bin near wall": 98,
+   "in bin, clear of walls": 18,
+   "beside bin (outside)": 10,
+   "open floor": 6,
+   "tipped bin": 2
+  },
+  "dry_by_geometry": {
+   "in bin near wall": 98,
+   "in bin, clear of walls": 18,
+   "beside bin (outside)": 10,
+   "open floor": 1,
+   "tipped bin": 2
+  }
+ },
+ {
+  "arm": "exp22c/ModelB-lam3e-4",
+  "seed": 2,
+  "kind": "pomdp",
+  "recorded": 131,
+  "analysed": 131,
+  "d1": 2,
+  "d2": 1,
+  "d3": 126,
+  "gate": 4,
+  "dry": 122,
+  "sole": 105,
+  "d4": 99,
+  "masked": 124,
+  "inferred": 0,
+  "d3_unknown": 0,
+  "d4_classes": {
+   "across barrier (gate)": 4,
+   "in bin near wall": 89,
+   "beside bin (outside)": 12,
+   "open floor": 6,
+   "in bin, clear of walls": 9,
+   "tipped bin": 10,
+   "near room wall": 1
+  },
+  "dry_by_geometry": {
+   "in bin near wall": 88,
+   "beside bin (outside)": 12,
+   "in bin, clear of walls": 9,
+   "tipped bin": 10,
+   "open floor": 2,
+   "near room wall": 1
+  }
+ },
+ {
+  "arm": "exp22c/ModelA-lam3e-6",
+  "seed": 2,
+  "kind": "pomdp",
+  "recorded": 105,
+  "analysed": 105,
+  "d1": 1,
+  "d2": 0,
+  "d3": 92,
+  "gate": 6,
+  "dry": 86,
+  "sole": 80,
+  "d4": 68,
+  "masked": 91,
+  "inferred": 0,
+  "d3_unknown": 0,
+  "d4_classes": {
+   "across barrier (gate)": 6,
+   "in bin near wall": 66,
+   "in bin, clear of walls": 6,
+   "beside bin (outside)": 12,
+   "open floor": 13,
+   "tipped bin": 2
+  },
+  "dry_by_geometry": {
+   "in bin near wall": 66,
+   "in bin, clear of walls": 6,
+   "beside bin (outside)": 11,
+   "open floor": 1,
+   "tipped bin": 2
+  }
+ },
+ {
+  "arm": "exp22c/EES-gpoff",
+  "seed": 2,
+  "kind": "eessimple",
+  "recorded": 284,
+  "analysed": 259,
+  "d1": 0,
+  "d2": 0,
+  "d3": 256,
+  "gate": 249,
+  "dry": 7,
+  "sole": 7,
+  "d4": 11,
+  "masked": 256,
+  "inferred": 7,
+  "d3_unknown": 3,
+  "d4_classes": {
+   "across barrier (gate)": 243,
+   "tipped bin": 6,
+   "open floor": 5,
+   "beside barrier": 5
+  },
+  "dry_by_geometry": {
+   "open floor": 2,
+   "beside barrier": 5
+  }
+ },
+ {
+  "arm": "exp22c/EES-gpon",
+  "seed": 2,
+  "kind": "eessimple",
+  "recorded": 287,
+  "analysed": 266,
+  "d1": 0,
+  "d2": 0,
+  "d3": 264,
+  "gate": 247,
+  "dry": 17,
+  "sole": 17,
+  "d4": 11,
+  "masked": 264,
+  "inferred": 17,
+  "d3_unknown": 2,
+  "d4_classes": {
+   "across barrier (gate)": 240,
+   "in bin near wall": 1,
+   "open floor": 14,
+   "tipped bin": 7,
+   "in bin, clear of walls": 1,
+   "beside barrier": 3
+  },
+  "dry_by_geometry": {
+   "in bin near wall": 1,
+   "open floor": 12,
+   "in bin, clear of walls": 1,
+   "beside barrier": 3
+  }
+ },
+ {
+  "arm": "current/EES-scorer",
+  "seed": 2,
+  "kind": "eesev",
+  "recorded": 290,
+  "analysed": 290,
+  "d1": 0,
+  "d2": 0,
+  "d3": 288,
+  "gate": 279,
+  "dry": 9,
+  "sole": 9,
+  "d4": 11,
+  "masked": 288,
+  "inferred": 9,
+  "d3_unknown": 2,
+  "d4_classes": {
+   "across barrier (gate)": 275,
+   "beside barrier": 7,
+   "tipped bin": 4,
+   "open floor": 4
+  },
+  "dry_by_geometry": {
+   "beside barrier": 6,
+   "open floor": 3
+  }
+ },
+ {
+  "arm": "current/EES-sampler",
+  "seed": 2,
+  "kind": "eesev",
+  "recorded": 274,
+  "analysed": 274,
+  "d1": 0,
+  "d2": 0,
+  "d3": 271,
+  "gate": 266,
+  "dry": 5,
+  "sole": 5,
+  "d4": 7,
+  "masked": 271,
+  "inferred": 5,
+  "d3_unknown": 3,
+  "d4_classes": {
+   "across barrier (gate)": 261,
+   "open floor": 6,
+   "beside barrier": 2,
+   "tipped bin": 5
+  },
+  "dry_by_geometry": {
+   "open floor": 3,
+   "beside barrier": 2
+  }
+ },
+ {
+  "arm": "current/astar-scorer",
+  "seed": 2,
+  "kind": "pomdp",
+  "recorded": 62,
+  "analysed": 62,
+  "d1": 0,
+  "d2": 0,
+  "d3": 3,
+  "gate": 2,
+  "dry": 1,
+  "sole": 1,
+  "d4": 1,
+  "masked": 3,
+  "inferred": 0,
+  "d3_unknown": 0,
+  "d4_classes": {
+   "across barrier (gate)": 1,
+   "consecutive reset (no geometry)": 35,
+   "open floor": 24,
+   "beside barrier": 1,
+   "in bin, clear of walls": 1
+  },
+  "dry_by_geometry": {
+   "in bin, clear of walls": 1
+  }
+ },
+ {
+  "arm": "current/astar-sampler",
+  "seed": 2,
+  "kind": "pomdp",
+  "recorded": 24,
+  "analysed": 24,
+  "d1": 0,
+  "d2": 0,
+  "d3": 2,
+  "gate": 2,
+  "dry": 0,
+  "sole": 0,
+  "d4": 0,
+  "masked": 2,
+  "inferred": 0,
+  "d3_unknown": 0,
+  "d4_classes": {
+   "across barrier (gate)": 2,
+   "consecutive reset (no geometry)": 16,
+   "open floor": 6
+  },
+  "dry_by_geometry": {}
+ }
+]
