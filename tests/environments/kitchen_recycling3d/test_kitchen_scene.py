@@ -175,20 +175,33 @@ def test_a_cube_beside_the_bin_under_its_rim_never_scores(*, env):
         assert not IN_BIN.holds(state, (env.cube, env.bin))
 
 
-def test_the_recorded_double_reset_spot_is_refused_by_the_pick_dry_run(*, env):
+def test_the_recorded_double_reset_spot_now_plans_from_an_angled_base_spot(*, env):
+    """Refused until the pick could park its base off a face's own direction."""
     env.reset_to_seed(seed=SEED)
     place(env=env, objects={"robot": RECORDED["robot"], "bin_0": RECORDED["bin_0"]})
     place(env=env, objects=cube_at(x=RECORDED_CUBE[0], y=RECORDED_CUBE[1], z=0.026))
-    assert not env.kinder_backend()._pick_plannable_here()
+    assert env.kinder_backend()._pick_plannable_here()
 
 
 def test_a_reset_never_leaves_the_cube_where_the_pick_dry_run_refuses(*, env, monkeypatch):
-    """Curtis seed 0, step 49,948: the first seeded spot is refused, so the next is
-    taken, and the reset ends with PickPlannable true."""
+    """Curtis seed 0, step 49,948's reset, with its first seeded spot refused (the
+    angled base spots now plan the recorded one, so the refusal is forced): the next
+    spot is taken, and the reset ends with PickPlannable true."""
     env.reset_to_seed(seed=SEED)
     backend = env.kinder_backend()
     place(env=env, objects={"robot": RECORDED["robot"]})
     seeded = type(backend)._recovery_positions
+    plannable = type(backend)._pick_plannable_here
+
+    def refuse_the_recorded_spot(self):  # noqa: PLR0917 - replaces a bound method
+        live = self._require_state()
+        cube = live.get_object_from_name(self.cube_name)
+        here = (live.get(cube, "x"), live.get(cube, "y"))
+        if np.allclose(here, RECORDED_CUBE, atol=0.01):
+            return False
+        return plannable(self)
+
+    monkeypatch.setattr(type(backend), "_pick_plannable_here", refuse_the_recorded_spot)
 
     def recorded_first(*args, **kwargs):
         yield RECORDED_CUBE

@@ -145,8 +145,8 @@ def initial_positions(*, config: KitchenConfig, seed: int) -> list[tuple[float, 
             for index in range(len(config.objects))
         ]
     rng = np.random.default_rng(seed)
-    lower = np.array(config.kitchen_bounds[:2]) + 0.4
-    upper = np.array(config.kitchen_bounds[2:]) - 0.35
+    lower = np.array(config.object_scatter_bounds[:2]) + 0.4
+    upper = np.array(config.object_scatter_bounds[2:]) - 0.35
     lower[0] = max(lower[0], -0.9)
     if np.any(lower >= upper):
         raise ValueError("Kitchen has no clear area for scattered floor objects")
