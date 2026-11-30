@@ -1,0 +1,1 @@
+{"skill": "PlaceCubeInBox", "arm": "adapted", "cond": "C2_picked_from_floor_upstream", "seed": 0, "steps": 204, "error": null, "secs": 3.7, "success": true, "side": [], "cube_xyz": [1.267, 0.007, 0.02], "wiper_xyz": [1.512, 0.038, 0.546], "shelf1_z": 0.279}

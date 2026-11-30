@@ -1,0 +1,1 @@
+{"skill": "ReturnCubeToShelf", "arm": "adapted", "cond": "B2_in_box", "seed": 2, "steps": 473, "error": null, "secs": 15.7, "success": true, "side": [], "cube_xyz": [1.484, -0.0, 0.289], "wiper_xyz": [1.504, 0.037, 0.546], "shelf1_z": 0.279}

@@ -1,0 +1,1 @@
+{"skill": "PickWiper", "arm": "gated", "cond": "F1_wiper_floor_by_box", "seed": 0, "steps": 168, "error": null, "secs": 3.8, "success": true, "side": ["-WiperOnFloor('wiper_0',)"], "cube_xyz": [1.483, -0.034, 0.289], "wiper_xyz": [1.069, 0.73, 0.253], "shelf1_z": 0.279}

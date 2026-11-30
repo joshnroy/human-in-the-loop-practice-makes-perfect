@@ -1,0 +1,1 @@
+{"skill": "PickCubeFromShelf", "arm": "adapted", "cond": "E0_start", "seed": 0, "steps": 422, "error": null, "secs": 28.5, "success": true, "side": [], "cube_xyz": [1.052, -0.028, 0.554], "wiper_xyz": [1.512, 0.038, 0.546], "shelf1_z": 0.279}

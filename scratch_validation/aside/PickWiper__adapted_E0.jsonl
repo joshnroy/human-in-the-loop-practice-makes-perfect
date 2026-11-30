@@ -1,0 +1,1 @@
+{"skill": "PickWiper", "arm": "adapted", "cond": "E0_start", "seed": 0, "steps": 203, "error": null, "secs": 6.7, "success": true, "side": ["-WiperHome('wiper_0',)"], "cube_xyz": [1.483, -0.034, 0.289], "wiper_xyz": [1.114, 0.137, 0.539], "shelf1_z": 0.279}

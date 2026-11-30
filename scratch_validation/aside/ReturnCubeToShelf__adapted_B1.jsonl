@@ -1,0 +1,2 @@
+{"skill": "ReturnCubeToShelf", "arm": "adapted", "cond": "B1_in_box", "seed": 0, "steps": 474, "error": null, "secs": 14.3, "success": true, "side": [], "cube_xyz": [1.485, -0.0, 0.289], "wiper_xyz": [1.512, 0.038, 0.546], "shelf1_z": 0.279}
+{"skill": "ReturnCubeToShelf", "arm": "adapted", "cond": "B1_E2_robot", "seed": 0, "steps": 443, "error": null, "secs": 14.5, "success": true, "side": [], "cube_xyz": [1.485, -0.0, 0.289], "wiper_xyz": [1.512, 0.038, 0.546], "shelf1_z": 0.279}
