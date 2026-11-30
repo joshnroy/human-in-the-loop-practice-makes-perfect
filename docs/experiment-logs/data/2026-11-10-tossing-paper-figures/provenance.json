@@ -1,0 +1,17 @@
+{
+  "scope": "Frozen audited v13 cache inputs, copied without modification. No simulation, rescoring, or hypothesis testing.",
+  "files": [
+    {
+      "file": "costs.json",
+      "sha256": "93ed929e3a21186b8bd22adaca337f81faa9db2bedb28e757fccbe19f1320dd1",
+      "record_commit": "4c77c9b9d",
+      "original_source": "/home/josh/Documents/repos/research/hitl-pmp-results/tossing-v13-progress/costs.json"
+    },
+    {
+      "file": "curves50.json",
+      "sha256": "651438a9c716cb5d3d6585826fdfe32ec703cc71143bba32e81504105c48b1fc",
+      "record_commit": "4c77c9b9d",
+      "original_source": "/home/josh/Documents/repos/research/hitl-pmp-results/tossing-v13-progress/curves50.json"
+    }
+  ]
+}

@@ -1,0 +1,14 @@
+{
+  "scope": "Replot audited cached measurements; no new experiments or tests.",
+  "inputs": {
+    "costs.json": "93ed929e3a21186b8bd22adaca337f81faa9db2bedb28e757fccbe19f1320dd1",
+    "curves50.json": "651438a9c716cb5d3d6585826fdfe32ec703cc71143bba32e81504105c48b1fc"
+  },
+  "curve_points": 10280,
+  "run_summaries": 240,
+  "uncertainty": "one sample standard error across independent learning seeds",
+  "solved_summary": "mean of last up to three snapshots, initial included",
+  "stopped_curves": "end at last actual measurement; no extrapolation",
+  "practice_steps": "costs.json last measured checkpoint; excludes later STOP-only cycles",
+  "progress_file_sha256": "aec79c1e4e649cf3dfebac554a2bfc36951af84724925ed663d858a4cf20deac"
+}

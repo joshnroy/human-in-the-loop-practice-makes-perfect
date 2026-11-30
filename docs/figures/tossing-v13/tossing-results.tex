@@ -1,0 +1,20 @@
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{figures/tossing-reset-summary.pdf}
+\caption{\textbf{Human assistance in simulated tossing.} Total human resets versus charged reset cost $c$, with a budget of up to 200,000 practice steps. Dots are individual seeds; connected markers and bars are means and one standard error (10 seeds for our methods and EES; 5 for each DP variant). DP-period replans each period with a learning-rate floor of $10^{-4}$. At $c=10{,}000$, our methods stop after the first practice session.}
+\label{fig:tossing-sim-resets}
+\end{figure}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{figures/tossing-cumulative-resets.pdf}
+\caption{\textbf{Cumulative human resets during simulated tossing.} Reset requests versus practice steps, separated by charged reset cost $c$. Bold lines are means, shading is one standard error, and faint lines are individual seeds; seed counts and methods are as in Fig.~\ref{fig:tossing-sim-resets}. Both reset destinations are counted. Individual traces end at their recorded termination; means end at the last time shared by all seeds.}
+\label{fig:tossing-sim-cumulative-resets}
+\end{figure*}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{figures/tossing-learning.pdf}
+\caption{\textbf{Held-out performance in simulated tossing.} Tasks solved out of 50 versus practice steps for each reset cost $c$, evaluated without human help. Bold lines are means, shading is one standard error across 10 learning seeds, and faint lines are individual seeds. In (f), our methods stop after the first session; curves end at the last measured checkpoint. DP variants have no 50-task rescoring and are omitted.}
+\label{fig:tossing-sim-learning}
+\end{figure*}
