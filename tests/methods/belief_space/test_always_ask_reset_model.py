@@ -1,7 +1,9 @@
 """The always-ask belief-space planners know the forced reset is coming (Josh,
 2026-10-19): in their model a skill with continuous parameters is followed by the
-human's full reset to the start state, priced like the real one. The unwrapped arms'
-model is untouched.
+human's full reset to the start state. The reset is free in the plan cost (Josh,
+2026-12-01): the planner keeps the transition but never sees the human's price, so its
+choices do not move with that price. The real reset is still charged at its price. The
+unwrapped arms' model is untouched.
 
 Every sampled start scene of Tossing3D abstracts to one symbolic state (`START`), so
 the reset's destination is a single state, not a distribution."""
@@ -10,6 +12,7 @@ import numpy as np
 import pytest
 
 from hitl_pmp.core.method.types import GroundSkill, LiftedAtom
+from hitl_pmp.core.problem.human.types import SAMPLED_START_RESET_SKILL_NAME
 from hitl_pmp.core.problem.tasks.types import Goal, GroundAtom, Task
 from hitl_pmp.environments.tossing3d.environment import Tossing3DEnvironment
 from hitl_pmp.environments.tossing3d.predicates import BIN_ON_GROUND, CLOSED_EMPTY, IN_BIN
@@ -27,6 +30,7 @@ from hitl_pmp.methods.belief_space.tossing3d_transition_model import (
 from hitl_pmp.methods.belief_space.types.belief_state import Tossing3DBeliefState
 from hitl_pmp.methods.practice_makes_perfect.always_ask_reset import AlwaysAskReset
 from hitl_pmp.planning.grounding import SkillGrounder
+from tests.practice_cost_fixtures import CostFixtures
 
 PRICE = 5.0
 
@@ -195,11 +199,11 @@ def test_wrapped_astar_no_longer_stops_while_holding_the_cube(
 
 
 @pytest.mark.parametrize("solver", ["expectimax", "determinized_astar"])
-def test_a_wrapped_toss_ends_in_the_start_state_and_pays_for_the_reset(
+def test_a_wrapped_toss_ends_in_the_start_state_without_pricing_the_reset(
     *, solver: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Every branch, success and failure alike, keeps the toss's own belief update and
-    cost, then lands in the start state with the reset's price added to the plan cost."""
+    cost, then lands in the start state; the reset adds nothing to the plan cost."""
     wrapped = _method(solver=solver, wrapped=True)
     _start_session(method=wrapped, monkeypatch=monkeypatch)
     holding = _holding(method=wrapped)
@@ -224,26 +228,72 @@ def test_a_wrapped_toss_ends_in_the_start_state_and_pays_for_the_reset(
         assert p == q
         assert atoms == start
         assert naive_atoms != start
-        assert belief.skill_beliefs == naive_belief.skill_beliefs
-        assert belief.accumulated_cost == pytest.approx(naive_belief.accumulated_cost + PRICE)
+        assert belief == naive_belief
 
 
 @pytest.mark.parametrize("solver", ["expectimax", "determinized_astar"])
 @pytest.mark.usefixtures("legacy_open_applicability")
-def test_the_reset_price_decides_whether_practice_is_worth_it(
+def test_the_reset_price_does_not_move_the_planners_choice_or_values(
     *, solver: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """In the pilot's action library, at the domain's price the robot tosses; at a
-    price that outweighs everything a toss could teach, it stops. The price is in the
-    plan cost, not only in the bookkeeping."""
-    choices = {}
-    for price in (PRICE, 1e6):
+    """Tom, 2026-12-01: always-ask's curve must not fall with the human-reset cost.
+    At a fixed belief the chosen action and every root value are identical whatever
+    the reset costs, from free to a price that outweighs anything a toss could teach."""
+    decisions = {}
+    for price in (0.0, 20.0, 100.0, 1e6):
         method = _method(solver=solver, wrapped=True, price=price)
         _start_session(method=method, monkeypatch=monkeypatch)
         method._pomdp_state = _with_toss_competence(state=method.pomdp_state, rate=0.5)  # noqa: SLF001
-        choices[price] = method.select_skill_to_practice(true_atoms=_holding(method=method))
-    assert choices[PRICE][0].skill.name == TOSS_SKILL
-    assert choices[1e6][0].skill.name == "STOP"
+        action = method.select_skill_to_practice(true_atoms=_holding(method=method))
+        decisions[price] = (action, method.practice_action_values())
+    assert decisions[0.0][0][0].skill.name == TOSS_SKILL
+    for price in (20.0, 100.0, 1e6):
+        assert decisions[price] == decisions[0.0], price
+
+
+@pytest.mark.parametrize("solver", ["expectimax", "determinized_astar"])
+@pytest.mark.usefixtures("legacy_open_applicability")
+def test_a_charged_forced_reset_stays_out_of_the_session_cost_the_planner_scores(
+    *, solver: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Under step accounting the host reports each forced reset's real charge. The
+    planner records it, but the session cost it plans from is not raised by it, so
+    the next decision after a reset is identical at every price."""
+    decisions = {}
+    for price in (20.0, 100.0):
+        method = _method(solver=solver, wrapped=True)
+        CostFixtures.priced(
+            method=method,
+            human={**CostFixtures.TOSSING3D_RESETS, SAMPLED_START_RESET_SKILL_NAME: price},
+        )
+        _start_session(method=method, monkeypatch=monkeypatch)
+        method._pomdp_state = _with_toss_competence(state=method.pomdp_state, rate=0.5)  # noqa: SLF001
+        before = method.pomdp_state.accumulated_cost
+        assert method.start_reset_cost() == price
+        method.record_forced_reset(
+            reason="parameterized_skill", cost=method.start_reset_cost(), consecutive_stranded=0
+        )
+        method.observe_execution_cost(cost=price, steps=1, complete=True)
+        method.observe_help_granted(state=None)  # type: ignore[arg-type]
+        assert method.pomdp_state.accumulated_cost == before
+        action = method.select_skill_to_practice(true_atoms=_holding(method=method))
+        decisions[price] = (action, method.practice_action_values())
+    assert decisions[20.0] == decisions[100.0]
+
+
+def test_the_forced_reset_is_still_requested_at_its_real_price(
+    *, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only the planner's view is free: the wrapper still asks the host for the reset
+    at the costs file's price, which the host charges."""
+    for price in (20.0, 100.0):
+        method = _method(solver="expectimax", wrapped=True)
+        CostFixtures.priced(
+            method=method,
+            human={**CostFixtures.TOSSING3D_RESETS, SAMPLED_START_RESET_SKILL_NAME: price},
+        )
+        _start_session(method=method, monkeypatch=monkeypatch)
+        assert method.stop_only_session_reset() == price
 
 
 def test_the_reset_keeps_the_search_cost_bookkeeping_exact(
