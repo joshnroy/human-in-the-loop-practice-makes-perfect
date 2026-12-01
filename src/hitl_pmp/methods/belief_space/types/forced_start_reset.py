@@ -20,6 +20,9 @@ class ForcedStartReset(BaseModel):
 
     start_atoms: frozenset[GroundAtom]
     trigger_skills: frozenset[str] | None = None
+    # Followed by the reset only in their failure branches, mirroring
+    # `AlwaysAskReset.observe_outcome` (3D Sweeping's gather; Josh, 2026-12-01).
+    failure_trigger_skills: frozenset[str] | None = None
 
     def follows(self, *, skill: Skill) -> bool:
         """Whether the reset follows an execution of `skill`, mirroring
@@ -27,3 +30,7 @@ class ForcedStartReset(BaseModel):
         return skill.param_dim > 0 and (
             self.trigger_skills is None or skill.name in self.trigger_skills
         )
+
+    def follows_failure(self, *, skill: Skill) -> bool:
+        """Whether the reset follows a failed execution of `skill`."""
+        return self.failure_trigger_skills is not None and skill.name in self.failure_trigger_skills

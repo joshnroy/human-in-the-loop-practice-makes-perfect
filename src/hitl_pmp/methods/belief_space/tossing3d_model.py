@@ -651,8 +651,10 @@ class Tossing3DPracticeModel(BaseModel):
         continuous parameters is then followed, in every branch, by the human's reset:
         the branch keeps its belief update and its cost and lands in the start state.
         A toss is then worth "learn, then be reset and practise again" rather than a
-        dead end. The reset adds nothing to the plan cost, so the planner's choices do
-        not depend on its price."""
+        dead end. A failure-trigger skill is followed by the reset in its failure
+        branches only -- success judged as `_EesEpisode.observe_pending` judges it. The
+        reset adds nothing to the plan cost, so the planner's choices do not depend on
+        its price."""
         branches = transition_outcomes(
             environment_state=environment_state,
             state=state,
@@ -667,11 +669,19 @@ class Tossing3DPracticeModel(BaseModel):
             clock_on_conditioned_only=self.clock_on_conditioned_only,
         )
         reset = self.forced_start_reset
-        if reset is None or not reset.follows(skill=action.skill):
+        if reset is None:
             return branches
+        if reset.follows(skill=action.skill):
+            return tuple(
+                (probability, next_state, reset.start_atoms)
+                for probability, next_state, _atoms in branches
+            )
+        if not reset.follows_failure(skill=action.skill):
+            return branches
+        promised = action.expected_add_effects(before_atoms=environment_state.true_atoms)
         return tuple(
-            (probability, next_state, reset.start_atoms)
-            for probability, next_state, _atoms in branches
+            (probability, next_state, atoms if promised <= atoms else reset.start_atoms)
+            for probability, next_state, atoms in branches
         )
 
     def sample_next_states(

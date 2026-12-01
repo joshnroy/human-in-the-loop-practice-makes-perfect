@@ -536,7 +536,9 @@ class Tossing3DPomdpMethod(EesMethod):
         and a reset that lands elsewhere is reported, not adopted."""
         assert self.always_ask_reset is not None
         reset = ForcedStartReset(
-            start_atoms=start_atoms, trigger_skills=self.always_ask_reset.trigger_skills
+            start_atoms=start_atoms,
+            trigger_skills=self.always_ask_reset.trigger_skills,
+            failure_trigger_skills=self.always_ask_reset.failure_trigger_skills,
         )
         self._pomdp_model = self._pomdp_model.model_copy(update={"forced_start_reset": reset})
         self.record_diagnostic(

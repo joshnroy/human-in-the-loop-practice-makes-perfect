@@ -44,6 +44,7 @@ from hitl_pmp.environments.tossing3d.skills import Tossing3DSkills
 from hitl_pmp.environments.tossing3d.types import Tossing3DState
 from hitl_pmp.methods.belief_space.tossing3d_method import Tossing3DPomdpMethod
 from hitl_pmp.methods.practice_makes_perfect.always_ask_reset import (
+    FAILED_SKILL,
     PARAMETERIZED_SKILL,
     STOP_ONLY_SESSION,
     STRANDED,
@@ -749,3 +750,64 @@ def test_without_named_trigger_skills_every_parameterized_skill_triggers() -> No
     rule = AlwaysAskReset()
     rule.observe_dispatch(ground_skill=_any_grounding(skill=pick))
     assert rule.take_owed()
+
+
+def test_a_failure_trigger_skill_owes_a_reset_only_when_it_fails() -> None:
+    """3D Sweeping's always-ask (Josh, 2026-12-01): a failed gather leaves the rack
+    needing a reset, which the robot could only buy with its own robot_reset; the
+    human's full reset follows it instead. A successful gather still goes on to sweep5,
+    so it owes nothing."""
+    pick = Tossing3DSkills.PICK_CUBE.model_copy(update={"param_dim": 1})
+    toss = Tossing3DSkills.MOVE_TO_TOSS_LOCATION_AND_TOSS
+    rule = AlwaysAskReset(
+        trigger_skills=frozenset({toss.name}), failure_trigger_skills=frozenset({pick.name})
+    )
+    grounding = _any_grounding(skill=pick)
+    rule.observe_dispatch(ground_skill=grounding)
+    rule.observe_outcome(ground_skill=grounding, success=True)
+    assert rule.take_owed() is None
+    rule.observe_dispatch(ground_skill=grounding)
+    rule.observe_outcome(ground_skill=grounding, success=False)
+    assert rule.take_owed() == FAILED_SKILL
+    assert rule.take_owed() is None
+    # A trigger skill owes its reset whatever its outcome, by its own reason.
+    tossing = _any_grounding(skill=toss)
+    rule.observe_dispatch(ground_skill=tossing)
+    rule.observe_outcome(ground_skill=tossing, success=False)
+    assert rule.take_owed() == PARAMETERIZED_SKILL
+
+
+def test_without_failure_trigger_skills_a_failure_owes_nothing() -> None:
+    pick = Tossing3DSkills.PICK_CUBE.model_copy(update={"param_dim": 1})
+    rule = AlwaysAskReset(trigger_skills=frozenset())
+    grounding = _any_grounding(skill=pick)
+    rule.observe_dispatch(ground_skill=grounding)
+    rule.observe_outcome(ground_skill=grounding, success=False)
+    assert rule.take_owed() is None
+
+
+@pytest.mark.parametrize("name", sorted(DOMAINS))
+@pytest.mark.parametrize("succeeded", [True, False], ids=["success", "failure"])
+def test_a_failed_failure_trigger_skill_forces_one_full_reset_next_step(
+    *, name: str, succeeded: bool, world: _World
+) -> None:
+    domain = DOMAINS[name]()
+    domain.method.always_ask_reset = AlwaysAskReset(
+        cost=PRICE,
+        trigger_skills=frozenset(),
+        failure_trigger_skills=frozenset({domain.plain.skill.name}),
+    )
+    world.candidates = [domain.plain]
+    episode = _episode(domain=domain)
+    world.atoms = domain.plain.preconditions
+    assert episode.step(state=domain.state).label == domain.plain.skill.name
+    if succeeded:
+        world.atoms = world.atoms | domain.plain.add_effects
+        assert episode.step(state=domain.state).label == domain.plain.skill.name
+        assert _rule(domain=domain).forced == {}
+        return
+    with pytest.raises(HumanStartResetRequested) as request:
+        episode.step(state=domain.state)
+    assert request.value.destination == SAMPLED_START_RESET_DESTINATION
+    assert request.value.cost == PRICE
+    assert _rule(domain=domain).forced == {FAILED_SKILL: 1}

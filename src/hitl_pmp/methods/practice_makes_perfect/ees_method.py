@@ -40,7 +40,7 @@ from hitl_pmp.planning.types import TranslationCache
 from hitl_pmp.results_writer.jsonl_log import JsonlLog
 from hitl_pmp.sampler_draws import SamplerDrawRecorder
 
-from .always_ask_reset import PARAMETERIZED_SKILL, STOP_ONLY_SESSION, STRANDED, AlwaysAskReset
+from .always_ask_reset import STOP_ONLY_SESSION, STRANDED, AlwaysAskReset
 from .competence_models import OptimisticSkillCompetenceModel
 from .curve_controlled_sampler import CurveControlledSampler
 from .wrapped_sampler import LearnedSkillSampler, SamplerChoice
@@ -2114,14 +2114,16 @@ class _EesEpisode:
         )
 
     def _force_always_ask_reset(self, *, true_atoms: frozenset[GroundAtom]) -> None:
-        """The always-ask wrapper: after a parameterized skill (its outcome was observed
-        just above), or when the goal is unreachable without a human, ask for a full
-        reset to a freshly sampled start state."""
+        """The always-ask wrapper: after a parameterized skill or a failed
+        failure-trigger skill (its outcome was observed just above), or when the goal is
+        unreachable without a human, ask for a full reset to a freshly sampled start
+        state."""
         method = self._method
         rule = method.always_ask_reset
         assert rule is not None
-        if rule.take_owed():
-            reason = PARAMETERIZED_SKILL
+        owed = rule.take_owed()
+        if owed is not None:
+            reason = owed
         elif method.goal_unreachable(true_atoms=true_atoms, goal=self._goal):
             reason = STRANDED
         else:
@@ -2173,6 +2175,9 @@ class _EesEpisode:
             # `attempt is None` is exactly "this skill declares param_dim == 0", so no
             # sampler exists for it -- see execute_ground_skill on why that equivalence
             # now holds unconditionally.
+            rule = self._method.always_ask_reset
+            if rule is not None:
+                rule.observe_outcome(ground_skill=self._pending, success=success)
             self._method.record_practice_attempt(
                 skill_name=self._pending.skill.name,
                 success=success,

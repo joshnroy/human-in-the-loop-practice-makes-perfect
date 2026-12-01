@@ -25,7 +25,9 @@ from hitl_pmp.methods.practice_makes_perfect.always_ask_reset import AlwaysAskRe
 PRICE = 0.3
 
 
-def _serving(*, trigger_skills: frozenset[str] | None) -> Tossing3DPomdpMethod:
+def _serving(
+    *, trigger_skills: frozenset[str] | None, failure_trigger_skills: frozenset[str] | None = None
+) -> Tossing3DPomdpMethod:
     env = RackServingToyEnvironment()
     provider = RackServingSkillProvider(env=env)
     method = Tossing3DPomdpMethod(
@@ -36,7 +38,11 @@ def _serving(*, trigger_skills: frozenset[str] | None) -> Tossing3DPomdpMethod:
         pomdp_competence_model="local_trend",
         pomdp_inference_engine="grid",
         pomdp_competence_evidence=CompetenceEvidence.SAMPLER_SUCCEEDED,
-        always_ask_reset=AlwaysAskReset(cost=PRICE, trigger_skills=trigger_skills),
+        always_ask_reset=AlwaysAskReset(
+            cost=PRICE,
+            trigger_skills=trigger_skills,
+            failure_trigger_skills=failure_trigger_skills,
+        ),
     )
     env.hard_reset()
     method.model_forced_start_reset(start_atoms=_start(method=method))
@@ -87,7 +93,7 @@ def test_gather_is_not_followed_by_a_reset_when_only_the_sweeps_trigger_one():
 
 
 @pytest.mark.parametrize("sweep", ["sweep3", "sweep5"])
-def test_a_named_sweep_is_still_followed_by_the_priced_reset(*, sweep: str):
+def test_a_named_sweep_is_still_followed_by_the_free_reset(*, sweep: str):
     method = _serving(trigger_skills=frozenset({"sweep3", "sweep5"}))
     start = _start(method=method)
     atoms = start if sweep == "sweep3" else _gathered(method=method)
@@ -98,7 +104,7 @@ def test_a_named_sweep_is_still_followed_by_the_priced_reset(*, sweep: str):
         assert p == q
         assert landed == start
         assert belief.skill_beliefs == naive_belief.skill_beliefs
-        assert belief.accumulated_cost == pytest.approx(naive_belief.accumulated_cost + PRICE)
+        assert belief.accumulated_cost == pytest.approx(naive_belief.accumulated_cost)
 
 
 def test_with_no_skills_named_every_parameterized_skill_is_reset_as_before():
@@ -110,10 +116,46 @@ def test_with_no_skills_named_every_parameterized_skill_is_reset_as_before():
     for (p, belief, landed), (q, naive_belief, _) in zip(modelled, naive, strict=True):
         assert p == q
         assert landed == start
-        assert belief.accumulated_cost == pytest.approx(naive_belief.accumulated_cost + PRICE)
+        assert belief.accumulated_cost == pytest.approx(naive_belief.accumulated_cost)
 
 
 def test_the_modelled_reset_carries_the_wrappers_trigger_skills():
     named = frozenset({"sweep3", "sweep5"})
     assert _serving(trigger_skills=named)._pomdp_model.forced_start_reset.trigger_skills == named  # noqa: SLF001
     assert _serving(trigger_skills=None)._pomdp_model.forced_start_reset.trigger_skills is None  # noqa: SLF001
+
+
+def test_a_failed_gather_is_followed_by_the_reset_and_a_successful_one_is_not():
+    """Josh, 2026-12-01: under `--always-ask-reset-failure-skills gather` only gather's
+    failure branches land at the start; its success branches keep their atoms, so
+    gather -> sweep5 stays reachable. The reset stays free in the plan."""
+    method = _serving(
+        trigger_skills=frozenset({"sweep3", "sweep5"}),
+        failure_trigger_skills=frozenset({"gather"}),
+    )
+    start = _start(method=method)
+    gather = _ground(method=method, name="gather", atoms=start)
+    promised = gather.expected_add_effects(before_atoms=start)
+    modelled = _outcomes(method=method, name="gather", atoms=start, reset_modelled=True)
+    naive = _outcomes(method=method, name="gather", atoms=start, reset_modelled=False)
+    assert len(modelled) == len(naive)
+    successes = failures = 0
+    for (p, belief, landed), (q, naive_belief, naive_landed) in zip(modelled, naive, strict=True):
+        assert p == q
+        assert belief.accumulated_cost == pytest.approx(naive_belief.accumulated_cost)
+        if promised <= naive_landed:
+            successes += 1
+            assert landed == naive_landed
+        else:
+            failures += 1
+            assert landed == start
+    assert successes > 0
+    assert failures > 0
+
+
+def test_the_modelled_reset_carries_the_wrappers_failure_trigger_skills():
+    named = frozenset({"gather"})
+    model = _serving(trigger_skills=None, failure_trigger_skills=named)._pomdp_model  # noqa: SLF001
+    assert model.forced_start_reset.failure_trigger_skills == named
+    default = _serving(trigger_skills=None)._pomdp_model  # noqa: SLF001
+    assert default.forced_start_reset.failure_trigger_skills is None

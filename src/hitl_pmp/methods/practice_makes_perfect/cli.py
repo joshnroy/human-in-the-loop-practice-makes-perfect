@@ -128,9 +128,11 @@ class EesCli:
         if not args.always_ask_reset:
             return None
         skills = getattr(args, "always_ask_reset_skills", None)
+        failure_skills = getattr(args, "always_ask_reset_failure_skills", None)
         return AlwaysAskReset(
             cost=args.always_ask_reset_cost,
             trigger_skills=None if skills is None else frozenset(skills),
+            failure_trigger_skills=None if failure_skills is None else frozenset(failure_skills),
         )
 
     @staticmethod
@@ -458,6 +460,13 @@ class EesCli:
             default=None,
             help="Only these parameterized skills trigger --always-ask-reset's reset "
             "after them (default: every skill with continuous parameters).",
+        )
+        parser.add_argument(
+            "--always-ask-reset-failure-skills",
+            nargs="+",
+            default=None,
+            help="These skills trigger --always-ask-reset's reset only when they fail "
+            "(default: none).",
         )
         parser.add_argument(
             "--defer-rendering",
