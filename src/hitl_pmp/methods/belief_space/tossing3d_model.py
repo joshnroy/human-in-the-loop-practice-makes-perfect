@@ -496,9 +496,10 @@ class Tossing3DPracticeModel(BaseModel):
     ) -> tuple[tuple[float, Tossing3DBeliefState, frozenset[GroundAtom]], ...]:
         """The skill's own outcome branches; under the always-ask wrapper a skill with
         continuous parameters is then followed, in every branch, by the human's reset:
-        the branch keeps its belief update and lands in the start state, and the
-        reset's price joins the plan cost. A toss is then worth "learn, then be reset
-        and practise again" rather than a dead end."""
+        the branch keeps its belief update and its cost and lands in the start state.
+        A toss is then worth "learn, then be reset and practise again" rather than a
+        dead end. The reset adds nothing to the plan cost, so the planner's choices do
+        not depend on its price."""
         branches = transition_outcomes(
             environment_state=environment_state,
             state=state,
@@ -514,20 +515,8 @@ class Tossing3DPracticeModel(BaseModel):
         reset = self.forced_start_reset
         if reset is None or action.skill.param_dim == 0:
             return branches
-        # One step cost for skill and reset together, added to the parent's cost once:
-        # the searches carry `summed_cost + step cost` and assert it equals the
-        # branch's own accumulated cost, which two separate float additions can miss.
         return tuple(
-            (
-                probability,
-                next_state.model_copy(
-                    update={
-                        "accumulated_cost": state.accumulated_cost
-                        + (next_state.accumulated_cost + reset.cost - state.accumulated_cost)
-                    }
-                ),
-                reset.start_atoms,
-            )
+            (probability, next_state, reset.start_atoms)
             for probability, next_state, _atoms in branches
         )
 
