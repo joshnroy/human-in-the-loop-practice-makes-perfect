@@ -1470,6 +1470,42 @@ def test_under_always_ask_each_stop_only_session_ends_with_a_forced_reset(*, tmp
     assert _measured(output=output)[-1] == 20
 
 
+@pytest.mark.parametrize("price", [20.0, 100.0])
+def test_an_always_ask_forced_reset_is_charged_its_real_price(*, tmp_path, price):
+    """The always-ask planner plans as if the forced reset were free (Josh,
+    2026-12-01); the run still charges each one at the costs file's price, in the event
+    log and in stats.json's human cost."""
+    from hitl_pmp.core.method.method import InteractionComplete
+    from hitl_pmp.core.practice_costs import ChargeFunction, HumanCharge, PracticeCosts
+
+    costs = PracticeCosts.model_validate_json(CostFixtures.UNIT.read_text())
+    path = tmp_path / "costs.json"
+    path.write_text(
+        costs.model_copy(
+            update={
+                "human_skills": {
+                    **costs.human_skills,
+                    "reset_to_sampled_start": HumanCharge(cost=ChargeFunction(value=price)),
+                }
+            }
+        ).model_dump_json()
+    )
+    output = tmp_path / "run"
+    StepPracticeRunner.run(
+        environment=FakeStepProtocol,
+        args=_step_args(output_dir=output, budget=1000, interval=100, practice_cost_config=path),
+        method=_always_ask_method(script=[InteractionComplete(planner_stop=True)] * 12),
+        problem=FakeProblem(),
+        evaluations=FakeEvaluations(),
+    )
+    humans = _human_events(output=output)
+    assert len(humans) == 10
+    assert {h["cost"] for h in humans} == {price}
+    stats = json.loads((output / "stats.json").read_text())
+    assert stats["num_human_interventions_recorded"] == 10
+    assert stats["summed_human_cost_recorded"] == pytest.approx(10 * price)
+
+
 def test_a_stop_only_sessions_reset_is_not_progress_for_the_zero_step_streak(*, tmp_path):
     """Zero-step, STOP-only (then reset), zero-step: the reset does not break the streak,
     so K = 2 ends the run on the third session."""
