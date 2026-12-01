@@ -680,6 +680,10 @@ class Tossing3DPomdpCli(EesCli):
                 failure_effect_skills=frozenset((*support, *pours)),
                 # Measured on the kitchen only; pouring3d keeps a P(solve)-only value.
                 skill_steps=POURING_KITCHEN_SKILL_STEPS if kitchen else {},
+                # A kitchen pour's success alternatives differ only by which dumpling
+                # leaves; one branch per subset charged Pour1 and Pour2 a surprise
+                # Pour3 never paid.
+                merge_interchangeable_outcomes=kitchen,
             )
         if domain is None:
             raise ValueError(

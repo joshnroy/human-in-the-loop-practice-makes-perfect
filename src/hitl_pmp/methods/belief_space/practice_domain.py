@@ -80,6 +80,12 @@ class PracticeDomain(BaseModel, abc.ABC):
     # (object_symmetry.py, `Tossing3DPracticeModel.search_cache_key`). Off by default,
     # so a domain that has never been checked for it searches exactly as before.
     reduce_expectimax_search: bool = False
+    # Merge a forecast's outcomes that are equal up to a relabelling of interchangeable
+    # objects, and price each robot skill by its observations over every grounding,
+    # which that merge needs to be exact (`Tossing3DPracticeModel.
+    # merge_interchangeable_outcomes`). On for the kitchen, whose pours declare one
+    # success alternative per subset of dumplings; off elsewhere.
+    merge_interchangeable_outcomes: bool = False
     # Set by Tossing3DPracticeModel, never by a domain itself (see the module docstring).
     deployment_cost_lambda: float = Field(default=0.0, ge=0.0, allow_inf_nan=False)
     robot_step_price: float = Field(default=0.0, ge=0.0, allow_inf_nan=False)

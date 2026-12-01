@@ -198,6 +198,9 @@ def test_latest_method_factories_accept_every_pouring_arm(*, tmp_path, monkeypat
             assert "PickShrimpFromSurface" in dict(method.pomdp_domain.belief_sources)
             # Prices evaluation cost once accounting sets lambda and the step price.
             assert method.pomdp_domain.skill_steps == POURING_KITCHEN_SKILL_STEPS
+            # Which dumpling a pour releases is not modelled, so such outcomes merge.
+            assert method.pomdp_domain.merge_interchangeable_outcomes is True
+            assert method._pomdp_model.merge_interchangeable_outcomes is True
             assert method._pomdp_model.valued_domain().deployment_cost_lambda == 0.0
             costs = PracticeCosts.load(path=args.practice_cost_config)
             method.configure_practice_accounting(accounting=PracticeAccounting(costs=costs))

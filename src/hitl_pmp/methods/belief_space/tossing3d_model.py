@@ -28,6 +28,7 @@ from .tossing3d_transition_model import (
     SkillEffects,
     estimated_action_cost,
     make_tossing3d_search_state,
+    render_atoms,
     transition_outcomes,
 )
 from .types.belief_state import Tossing3DBeliefState
@@ -111,6 +112,12 @@ class Tossing3DPracticeModel(BaseModel):
     # method turns both on for expectimax on a domain with `reduce_expectimax_search`.
     object_symmetry: bool = False
     merge_beliefs_by_counts: bool = False
+    # Sum a transition's outcomes that are equal up to a relabelling of the objects
+    # `object_symmetry_for` finds interchangeable, keeping the first as their
+    # representative: the kitchen's pours, whose success alternatives differ only by
+    # which dumpling leaves. Exact, because the relabelling is a symmetry of
+    # everything the search reads. Excluded from dumps so other arms log as before.
+    merge_interchangeable_outcomes: bool = Field(default=False, exclude=True)
     # The always-ask wrapper's reset, known to the planner (Josh, 2026-10-19): every
     # skill with continuous parameters is followed by it. None for every other arm,
     # whose model is then exactly the one without this field. Excluded from dumps so
@@ -360,7 +367,7 @@ class Tossing3DPracticeModel(BaseModel):
         `model_copy`, which skips `model_post_init`. Within one search none of the
         inputs changes (beliefs are shallow-copied, so the forecast dict is the same
         object at every node), so one detection serves the whole search."""
-        if not self.object_symmetry:
+        if not (self.object_symmetry or self.merge_interchangeable_outcomes):
             return InterchangeableObjects()
         belief = environment_state.state
         static = frozenset(
@@ -587,10 +594,10 @@ class Tossing3DPracticeModel(BaseModel):
                 state=next_state, true_atoms=next_true_atoms
             )
             cost = next_state.accumulated_cost - belief_state.accumulated_cost
-            successors[self.transition_key(environment_state=next_environment, cost=cost)] = (
-                next_environment,
-                cost,
+            key = self.outcome_key(
+                environment_state=environment_state, next_environment=next_environment, cost=cost
             )
+            successors[key] = (next_environment, cost)
         return list(successors.values())
 
     def transition_outcomes(
@@ -610,10 +617,31 @@ class Tossing3DPracticeModel(BaseModel):
                 state=next_state, true_atoms=next_true_atoms
             )
             cost = next_state.accumulated_cost - belief_state.accumulated_cost
-            key = self.transition_key(environment_state=next_environment, cost=cost)
+            key = self.outcome_key(
+                environment_state=environment_state, next_environment=next_environment, cost=cost
+            )
             previous_probability = merged.get(key, (next_environment, cost, 0.0))[2]
             merged[key] = (next_environment, cost, previous_probability + probability)
         return list(merged.values())
+
+    def outcome_key(
+        self,
+        *,
+        environment_state: Tossing3DSearchState,
+        next_environment: Tossing3DSearchState,
+        cost: float,
+    ) -> object:
+        """`transition_key`, with the atoms relabelled to their orbit's representative
+        under `merge_interchangeable_outcomes`."""
+        key = self.transition_key(environment_state=next_environment, cost=cost)
+        if not self.merge_interchangeable_outcomes:
+            return key
+        symmetry = self.object_symmetry_for(environment_state=environment_state)
+        if not symmetry.classes:
+            return key
+        assert isinstance(key, tuple)
+        atoms = symmetry.canonical_atoms(atoms=next_environment.true_atoms)
+        return (render_atoms(true_atoms=atoms), *key[1:])
 
     @staticmethod
     def transition_key(*, environment_state: Tossing3DSearchState, cost: float) -> object:
@@ -654,6 +682,12 @@ class Tossing3DPracticeModel(BaseModel):
         belief_state: Tossing3DBeliefState,
     ) -> float:
         total_probability = 0.0
+        symmetry = (
+            self.object_symmetry_for(environment_state=environment_state)
+            if self.merge_interchangeable_outcomes
+            else InterchangeableObjects()
+        )
+        target_atoms = symmetry.canonical_atoms(atoms=potential_next_environment_state.true_atoms)
         for probability, next_state, next_true_atoms in self.outcomes(
             environment_state=environment_state,
             state=belief_state,
@@ -661,7 +695,7 @@ class Tossing3DPracticeModel(BaseModel):
         ):
             if (
                 next_state == potential_next_environment_state.state
-                and next_true_atoms == potential_next_environment_state.true_atoms
+                and symmetry.canonical_atoms(atoms=next_true_atoms) == target_atoms
                 and next_state.accumulated_cost - belief_state.accumulated_cost == sampled_cost
             ):
                 total_probability += probability
