@@ -571,11 +571,7 @@ RESET_DESTINATIONS = {
 
 def _with_forced_reset(*, model: Tossing3DPracticeModel, destination: str):
     return model.model_copy(
-        update={
-            "forced_start_reset": ForcedStartReset(
-                start_atoms=RESET_DESTINATIONS[destination], cost=5.0
-            )
-        }
+        update={"forced_start_reset": ForcedStartReset(start_atoms=RESET_DESTINATIONS[destination])}
     )
 
 
@@ -600,7 +596,8 @@ def test_the_reset_destination_must_be_symmetric_too(*, ground_skills, destinati
 
 def test_a_sweep_under_the_wrapper_lands_in_the_start_state(*, ground_skills):
     """SweepShelf is the shelf's one skill with continuous parameters, so the same
-    model change makes the shelf's wrapped planners reset-aware too."""
+    model change makes the shelf's wrapped planners reset-aware too, and leaves the
+    reset free in the plan cost there as well."""
     naive = Tossing3DPracticeModel(ground_skills=ground_skills, domain=CHEAP_DOMAIN)
     model = _with_forced_reset(model=naive, destination="start")
     belief = _belief(domain=CHEAP_DOMAIN)
@@ -613,7 +610,7 @@ def test_a_sweep_under_the_wrapper_lands_in_the_start_state(*, ground_skills):
     assert len(outcomes) == len(before) > 0
     for (p, state, after), (q, naive_state, _) in zip(outcomes, before, strict=True):
         assert (p, after) == (q, STATES["start"])
-        assert state.accumulated_cost == pytest.approx(naive_state.accumulated_cost + 5.0)
+        assert state == naive_state
 
 
 @pytest.mark.parametrize("destination", sorted(RESET_DESTINATIONS))
