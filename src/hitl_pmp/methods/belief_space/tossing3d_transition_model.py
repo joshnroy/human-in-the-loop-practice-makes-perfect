@@ -19,6 +19,7 @@ from hitl_pmp.methods.belief_space.tossing3d_observation_model import (
 )
 from hitl_pmp.methods.belief_space.types.belief_state import (
     ConcreteSkillBelief,
+    SamplerTrainingState,
     Tossing3DBeliefState,
 )
 from hitl_pmp.methods.belief_space.types.competence_evidence import CompetenceEvidence
@@ -254,6 +255,7 @@ def transition_outcomes(
     failure_effect_counts: tuple[FailureEffectCount, ...] = (),
     competence_evidence: CompetenceEvidence = CompetenceEvidence.NON_EPSILON,
     domain: PracticeDomain = TOSSING3D_DOMAIN,
+    clock_on_conditioned_only: bool = False,
 ) -> tuple[TransitionBranch, ...]:
     assert action in ground_skills
     assert action.preconditions <= environment_state.true_atoms
@@ -314,6 +316,7 @@ def transition_outcomes(
         failure_effect_counts=failure_effect_counts,
         competence_evidence=competence_evidence,
         domain=domain,
+        clock_on_conditioned_only=clock_on_conditioned_only,
     )
 
 
@@ -368,17 +371,43 @@ def binary_outcomes(
                 was_random_exploration=False,
             )
         )
+        # A skill the robot would not yet count: neither belief nor clock moves, and
+        # only its first success makes the next pick count.
+        uncounted = ground_skill.skill.name in state.uncounted_skills
         next_state = skill_belief_model(ground_skill=ground_skill, domain=domain).observe_outcome(
             state=transition_belief_state(state=state, added_cost=cost),
             success=success,
             was_random_exploration=False,
             resample=False,
+            condition_competence=False if uncounted else None,
+            clock_on_conditioned_only=uncounted,
         )
+        if uncounted and success:
+            next_state = next_state.model_copy(
+                update={"uncounted_skills": state.uncounted_skills - {ground_skill.skill.name}}
+            )
         outcomes.extend(
             (branch_probability * effect_probability, next_state, next_true_atoms)
             for effect_probability, next_true_atoms in effect_outcomes
         )
     return tuple(outcomes)
+
+
+def greedy_draw_admitted(
+    *, evidence: CompetenceEvidence, training: SamplerTrainingState | None
+) -> bool:
+    """Whether `evidence` conditions competence on a greedy draw from the sampler fit
+    `training` describes. The draw is taken as `INFORMED` from a mixed-class fit and
+    `UNINFORMATIVE` from a one-class or unfitted one (the tie-fraction fallback of a
+    mixed fit is not modelled); a fit that has seen a success is what
+    `CompetenceEvidence.SAMPLER_SUCCEEDED` asks about."""
+    uninformative = training is not None and not training.fitted_mixed_classes
+    return evidence.admits(
+        consultation=(
+            SamplerConsultation.UNINFORMATIVE if uninformative else SamplerConsultation.INFORMED
+        ),
+        sampler_has_success=training is not None and training.fitted_successes > 0,
+    )
 
 
 def toss_outcomes(
@@ -393,6 +422,7 @@ def toss_outcomes(
     failure_effect_counts: tuple[FailureEffectCount, ...] = (),
     competence_evidence: CompetenceEvidence = CompetenceEvidence.NON_EPSILON,
     domain: PracticeDomain = TOSSING3D_DOMAIN,
+    clock_on_conditioned_only: bool = False,
 ) -> tuple[TransitionBranch, ...]:
     """Branch on the greedy/epsilon draw, then on S/F.
 
@@ -408,11 +438,6 @@ def toss_outcomes(
     training = state.sampler_training.get(ground_skill.skill.name)
     if training is not None and not training.fitted_mixed_classes:
         exploration_epsilon = 0.0
-    greedy_consultation = (
-        SamplerConsultation.UNINFORMATIVE
-        if training is not None and not training.fitted_mixed_classes
-        else SamplerConsultation.INFORMED
-    )
     for is_random, choice_probability, success_probability in (
         (
             False,
@@ -429,11 +454,12 @@ def toss_outcomes(
             if probability <= 0.0:
                 continue
             belief = state.skill_beliefs[belief_name]
-            if competence_evidence.admits(
-                consultation=SamplerConsultation.EPSILON_RANDOM
+            admitted = (
+                competence_evidence.admits(consultation=SamplerConsultation.EPSILON_RANDOM)
                 if is_random
-                else greedy_consultation
-            ):
+                else greedy_draw_admitted(evidence=competence_evidence, training=training)
+            )
+            if admitted:
                 belief = condition_skill_belief(belief=belief, success=success)
             effect_outcomes = (
                 (
@@ -460,7 +486,11 @@ def toss_outcomes(
             )
             next_state = skill_belief_model(
                 ground_skill=ground_skill, domain=domain
-            ).observe_training_example(state=next_state, success=success)
+            ).observe_training_example(
+                state=next_state,
+                success=success,
+                advance_clock=admitted or not clock_on_conditioned_only,
+            )
             branches.extend(
                 (probability * effect_probability, next_state, next_true_atoms)
                 for effect_probability, next_true_atoms in effect_outcomes

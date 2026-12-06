@@ -20,6 +20,11 @@ a reset at three moments:
    (`EesMethod.stop_only_session_reset`); the session stays STOP-only, so it still
    counts toward `repeated_stop`.
 
+Optionally, a fourth: **failed skill.** After a skill named in `failure_trigger_skills`
+fails (its promised effects did not come true). On 3D Sweeping a failed gather leaves
+the rack needing a reset that the robot could otherwise buy only with its own
+`robot_reset`, while a successful one must go on to sweep5 (Josh, 2026-12-01).
+
 The reset is the human *full* reset to a freshly sampled start state
 (`HumanStartResetRequested`), priced by the practice-cost file's
 `reset_to_sampled_start`, or by an explicit price when no costs file is configured.
@@ -36,6 +41,7 @@ logger = logging.getLogger(__name__)
 PARAMETERIZED_SKILL = "parameterized_skill"
 STRANDED = "stranded"
 STOP_ONLY_SESSION = "stop_only_session"
+FAILED_SKILL = "failed_skill"
 
 
 class AlwaysAskReset(BaseModel):
@@ -50,8 +56,15 @@ class AlwaysAskReset(BaseModel):
     # parameterized attempt: the Tossing v13h always-ask runs (Josh, 14 Nov 2026), where
     # this trigger drove ~216 extra resets per run after STOP-only sessions.
     after_stop_only_session: bool = True
+    # When named, only these parameterized skills owe a reset (3D Sweeping: the sweeps,
+    # not gather, whose reset would undo it before sweep5; Josh 2026-11-23).
+    trigger_skills: frozenset[str] | None = None
+    # These skills owe a reset only when they fail (3D Sweeping: gather; Josh,
+    # 2026-12-01). None: no skill does.
+    failure_trigger_skills: frozenset[str] | None = None
 
-    _owed: bool = PrivateAttr(default=False)
+    _owed: str | None = PrivateAttr(default=None)
+    _awaiting_outcome: bool = PrivateAttr(default=False)
     _skill_attempts: int = PrivateAttr(default=0)
     _forced: dict[str, int] = PrivateAttr(default_factory=dict)
     _stranded_run: int = PrivateAttr(default=0)
@@ -65,7 +78,7 @@ class AlwaysAskReset(BaseModel):
 
     @property
     def owed(self) -> bool:
-        return self._owed
+        return self._owed is not None
 
     @property
     def skill_attempts(self) -> int:
@@ -84,14 +97,34 @@ class AlwaysAskReset(BaseModel):
         return list(self._events)
 
     def observe_dispatch(self, *, ground_skill: GroundSkill) -> None:
-        if AlwaysAskReset.triggers(ground_skill=ground_skill):
+        if AlwaysAskReset.triggers(ground_skill=ground_skill) and (
+            self.trigger_skills is None or ground_skill.skill.name in self.trigger_skills
+        ):
             self._skill_attempts += 1
-            self._owed = True
+            self._owed = PARAMETERIZED_SKILL
+        self._awaiting_outcome = (
+            self.failure_trigger_skills is not None
+            and ground_skill.skill.name in self.failure_trigger_skills
+        )
         # A robot skill ran, so any run of back-to-back stranded resets is over.
         self._stranded_run = 0
 
-    def take_owed(self) -> bool:
-        owed, self._owed = self._owed, False
+    def observe_outcome(self, *, ground_skill: GroundSkill, success: bool) -> None:
+        """The outcome of the skill last dispatched: a failed failure-trigger skill
+        owes a reset."""
+        awaiting, self._awaiting_outcome = self._awaiting_outcome, False
+        if (
+            awaiting
+            and not success
+            and self.failure_trigger_skills is not None
+            and ground_skill.skill.name in self.failure_trigger_skills
+            and self._owed is None
+        ):
+            self._owed = FAILED_SKILL
+
+    def take_owed(self) -> str | None:
+        """The reason a reset is owed, if one is, and clear it."""
+        owed, self._owed = self._owed, None
         return owed
 
     def record_forced(self, *, reason: str) -> int:
