@@ -143,14 +143,33 @@ class Method(BaseModel, abc.ABC):
         _create_explorer is only ever consulted for interaction requests)."""
         return self.get_task_policy(task=task)
 
-    def observe_practice_action_budget(self, *, remaining_actions: int) -> None:
+    def observe_practice_action_budget(
+        self,
+        *,
+        remaining_actions: int,
+        remaining_steps: int | None = None,
+        remaining_episodes: int | None = None,
+    ) -> None:
         """Receive the session's remaining action slots immediately before a step.
 
         The current action is included. Both robot actions and requested resets
         consume one slot in PracticeLoop. Methods that plan beyond the next action
         can use this limit without confusing it with a search-compute budget.
         Methods that do not need the limit inherit this no-op.
+
+        ``remaining_episodes`` is passed only under ``--practice-episode-budget``: the
+        practice tries left in the whole run (see ``practice_episode_dispatched``).
         """
+
+    def practice_episode_dispatched(self) -> bool:
+        """Whether the practice action this Method's policy just returned is a try of a
+        skill with learnable parameters (``param_dim > 0``): the unit an episode budget
+        counts. The step protocol asks once per robot action, after it has run, and
+        only under ``--practice-episode-budget``."""
+        raise NotImplementedError(
+            f"{type(self).__name__} does not say which practice action is an episode, "
+            "so it cannot run under --practice-episode-budget"
+        )
 
     def practice_complete(self) -> bool:
         """Whether this Method has finished practising for the whole run, for a Method
@@ -178,12 +197,21 @@ class Method(BaseModel, abc.ABC):
         `practice_reset_interval` is trying to isolate.
 
         Concrete no-op by default, for the same reason as end_cycle: a Method
-        with nothing in flight has nothing to settle. NOT called at the
-        interaction period's own boundary -- that would change long-standing
-        behaviour (the last skill of a period has always gone unobserved), and
-        keeping it uncalled there is what makes every arm of a reset-interval
-        sweep drop exactly one observation per period rather than a number that
-        varies with the interval."""
+        with nothing in flight has nothing to settle. Not called at the
+        interaction period's own boundary: `observe_session_end` is."""
+
+    def observe_session_end(self, *, state: State) -> None:
+        """Called by the practice harness when a practice session ends on a completed
+        action, before `end_cycle`, handing over the state that action produced -- so
+        the session's last try is scored like every other one.
+
+        A Method that reads a try's outcome on its next policy call has no next call
+        for a session's last action, and until 2026-11-13 that try was dropped: one
+        observation lost per session, from the sampler's training rows and from the
+        competence counts alike. Not called when the session's last action was cut
+        part-way (the step budget interrupting a skill): that is not a completed try.
+
+        Concrete no-op by default, as `observe_environment_reset` is."""
 
     def may_request_human_help(self) -> bool:
         """Whether this Method's *practice* policy can raise

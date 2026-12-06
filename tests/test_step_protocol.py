@@ -400,7 +400,9 @@ class ScriptedMethod(EesMethod):
 
         return policy
 
-    def observe_practice_action_budget(self, *, remaining_actions: int) -> None:
+    def observe_practice_action_budget(
+        self, *, remaining_actions: int, remaining_steps: int | None = None
+    ) -> None:
         pass
 
     def observe_help_granted(self, *, state) -> None:
@@ -1958,3 +1960,24 @@ def test_a_run_recorded_before_measure_after_learning_updates_still_resumes():
     assert StepProtocolResume.comparable(arguments={}) == StepProtocolResume.comparable(
         arguments={"measure_after_learning_updates": str([])}
     )
+
+
+@pytest.mark.parametrize(
+    ("env", "flag", "expected"),
+    [
+        # Table I's Tossing and Pouring trees never scored a session's last try.
+        ("kitchen_recycling3d", None, False),
+        ("pouring3d_kitchen", None, False),
+        # Table I's 3D Sweeping tree did, as did every later tree.
+        ("racktoserving3d", None, True),
+        ("tossing3d", None, True),
+        # Explicit either way wins (Table I's Pouring DP tree observed it).
+        ("pouring3d_kitchen", True, True),
+        ("racktoserving3d", False, False),
+    ],
+)
+def test_a_sessions_last_try_is_observed_by_default_except_in_table_i_tossing_and_pouring(
+    *, env, flag, expected
+):
+    args = argparse.Namespace(env=env, observe_session_end=flag)
+    assert StepPracticeRunner.observes_session_end(args=args) is expected

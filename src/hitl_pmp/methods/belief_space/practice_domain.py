@@ -60,12 +60,30 @@ class PracticeDomain(BaseModel, abc.ABC):
     deterministic_skills: frozenset[str] = frozenset()
     # Skills whose failed executions teach the empirical failure-effect model.
     failure_effect_skills: frozenset[str] = frozenset()
+    # (skill name, predicates): a failure known in advance -- it applies the success's
+    # deletes and those of its adds (`SkillProvider.failure_kept_predicates`).
+    failure_kept_predicates: tuple[tuple[str, frozenset[str]], ...] = ()
     # The human's skills this domain models. A method that does not offer one (the
     # always-ask wrapper, `--no-human-reset`) drops it: `PracticeDomainWithoutSkills`.
     human_skill_names: frozenset[str] = frozenset()
     # The Beta prior on an untrained skill's competence; None keeps InferenceConfig's.
     initial_competence_alpha: float | None = None
     initial_competence_beta: float | None = None
+    # (belief name, alpha, beta): a Beta prior for that one skill, over the above.
+    competence_prior_overrides: tuple[tuple[str, float, float], ...] = ()
+    # (belief name, start, rate): perfect information. That skill's competence after n
+    # tries is min(1, start + rate * n), believed with certainty, so no outcome moves it.
+    known_competence_curves: tuple[tuple[str, float, float], ...] = ()
+    # A skill's competence rises right after each try, not at the end of a cycle (Two
+    # Routes' chained Route B): a forecast try then succeeds with the competence the
+    # tries before it already bought. Off: tries refit only at a cycle's end.
+    competence_advances_every_try: bool = False
+    # (belief name, rate): that skill's learning rate is known; its competence is not.
+    known_learning_rates: tuple[tuple[str, float], ...] = ()
+    # (belief name, competence mean, competence strength, rate mean, rate sd): that skill's
+    # prior is Beta(mean*strength, (1-mean)*strength) on competence and a normal on the
+    # learning rate truncated at 0 -- the same prior DP gets (`--skill-prior`).
+    skill_priors: tuple[tuple[str, float, float, float, float], ...] = ()
     # Expectimax depth when the run does not set one.
     default_search_depth: int = Field(default=3, ge=0)
     # Reduce expectimax by exact object symmetry and count-keyed beliefs

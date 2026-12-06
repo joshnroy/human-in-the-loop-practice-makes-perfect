@@ -14,6 +14,7 @@ from hitl_pmp.methods.belief_space.tossing3d_constants import FUNCTIONAL_PREDICA
 from hitl_pmp.methods.belief_space.tossing3d_observation_model import (
     condition_skill_belief,
     mean_competence,
+    refit_skill_belief,
     skill_belief_model,
 )
 from hitl_pmp.methods.belief_space.types.belief_state import (
@@ -287,7 +288,16 @@ def transition_outcomes(
             state=state,
             true_atoms=environment_state.true_atoms,
             ground_skill=action,
-            probability=mean_competence(belief=state.skill_beliefs[belief_name]),
+            probability=mean_competence(
+                belief=(
+                    refit_skill_belief(
+                        belief=state.skill_beliefs[belief_name],
+                        training_examples=state.pending_examples.get(belief_name, 0),
+                    )
+                    if domain.competence_advances_every_try
+                    else state.skill_beliefs[belief_name]
+                )
+            ),
             cost=cost,
             effects=effects,
             failure_effect_counts=failure_effect_counts,
@@ -307,6 +317,9 @@ def transition_outcomes(
     )
 
 
+BRANCH_PROBABILITY_FLOOR = 1e-12
+
+
 def binary_outcomes(
     *,
     state: Tossing3DBeliefState,
@@ -319,8 +332,11 @@ def binary_outcomes(
     domain: PracticeDomain = TOSSING3D_DOMAIN,
 ) -> tuple[TransitionBranch, ...]:
     outcomes: list[TransitionBranch] = []
+    kept = dict(domain.failure_kept_predicates).get(ground_skill.skill.name)
     for success, branch_probability in ((True, probability), (False, 1.0 - probability)):
-        if branch_probability <= 0.0:
+        # A belief certain of the outcome can still leave ~1e-16 on the other one from
+        # rounding, and conditioning on an outcome it rules out is undefined.
+        if branch_probability <= BRANCH_PROBABILITY_FLOOR:
             continue
         effect_outcomes = (
             (
@@ -332,6 +348,19 @@ def binary_outcomes(
                 ),
             )
             if success
+            else (
+                (
+                    1.0,
+                    frozenset(
+                        atom
+                        for atom in apply_success_effects(
+                            true_atoms=true_atoms, ground_skill=ground_skill, effects=effects
+                        )
+                        if atom in true_atoms or atom.predicate.name in kept
+                    ),
+                ),
+            )
+            if kept is not None
             else EmpiricalFailureEffects.outcomes(
                 counts=failure_effect_counts,
                 ground_skill=ground_skill,

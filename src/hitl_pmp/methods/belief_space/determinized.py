@@ -10,7 +10,7 @@ from __future__ import annotations
 import heapq
 import math
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from typing import Any, get_args
 
 import numpy as np
@@ -48,6 +48,7 @@ class DeterminizedAStarPlanner(
         seed: int,
         observation_probability_weight: float = 0.1,
         log_full_search_tree: bool = False,
+        value_bound_heuristic: bool = False,
         draw_scope: DrawScope = "node",
         variant: DeterminizedVariant = "algorithm3",
         num_rollouts: int | None = None,
@@ -70,6 +71,9 @@ class DeterminizedAStarPlanner(
         # Algorithm 3's lambda: weight on the sampled observation log probability.
         self.observation_probability_weight = observation_probability_weight
         self.log_full_search_tree = log_full_search_tree
+        # Order the open list by g minus the model's optimistic gain still reachable with
+        # the practice left (`optimistic_gain`); g alone still selects the plan.
+        self.value_bound_heuristic = value_bound_heuristic
         # "node": one independent draw per (search node, action) edge, so a node that a
         # cheap reset makes new re-rolls the same skill's outcome. Otherwise one uniform
         # per `model.outcome_draw_key(scope=...)` -- what the outcome distribution reads,
@@ -87,6 +91,10 @@ class DeterminizedAStarPlanner(
         num_samples: int = NUM_SAMPLES,
         trace: SearchTrace | None = None,
         remaining_actions: int | None = None,
+        remaining_steps: float | None = None,
+        action_steps: Callable[[ActionT], float] | None = None,
+        remaining_episodes: float | None = None,
+        action_episodes: Callable[[ActionT], float] | None = None,
     ) -> tuple[float, ActionT | StopAction]:
         """Search one sampled deterministic successor per applicable action.
 
@@ -102,6 +110,22 @@ class DeterminizedAStarPlanner(
         to the real practice session's remaining action slots. Without it, the
         iteration limit bounds cyclic search without imposing a depth cutoff.
         ``horizon`` must be None: there is no search depth to set.
+
+        Optional ``remaining_steps`` limits plans to the practice steps that are left,
+        counted with ``action_steps``, the caller's forecast of the control steps one
+        action takes: a path never takes an action that would overshoot, and a node
+        whose path has spent them all is not expanded. Such a node is still valued by
+        its stop value, as under ``remaining_actions``. The steps a path has spent are
+        part of its node's identity (``node_key``), so two routes to one belief that
+        spent different steps stay two nodes, each cut by its own count. With None no
+        step count is read and every key is the model's own, unchanged.
+
+        Optional ``remaining_episodes`` is the same cut in another unit: the practice
+        tries that are left, counted with ``action_episodes``, what one action takes
+        from them (1 for a try of a skill with learnable parameters, 0 for any other
+        action). Both budgets go through one piece of code (``budgets`` below), each
+        with its own count on the path and in the node's identity, and a plan must fit
+        both. With None no try count is read and no key changes.
         """
         # ``horizon`` belongs to the shared interface for exact expectimax. This
         # planner has no depth to bound, so a caller passing one is configured wrongly.
@@ -113,6 +137,22 @@ class DeterminizedAStarPlanner(
         assert remaining_actions is None or remaining_actions >= 0, (
             "remaining_actions must be non-negative"
         )
+        if remaining_steps is not None and action_steps is None:
+            raise ValueError("remaining_steps needs action_steps, the forecast steps per action")
+        assert remaining_steps is None or remaining_steps >= 0, (
+            "remaining_steps must be non-negative"
+        )
+        if remaining_episodes is not None and action_episodes is None:
+            raise ValueError("remaining_episodes needs action_episodes, the tries per action")
+        assert remaining_episodes is None or remaining_episodes >= 0, (
+            "remaining_episodes must be non-negative"
+        )
+        # The practice budgets in force, by unit: what is left and what one action takes.
+        budgets: dict[str, tuple[float, Callable[[ActionT], float]]] = {}
+        if remaining_steps is not None and action_steps is not None:
+            budgets["steps"] = (remaining_steps, action_steps)
+        if remaining_episodes is not None and action_episodes is not None:
+            budgets["episodes"] = (remaining_episodes, action_episodes)
         assert self.max_iterations >= 1, "max_iterations must be positive"
         assert num_samples >= 1, "num_samples must be positive"
         assert math.isfinite(summed_cost) and summed_cost >= 0, (
@@ -135,6 +175,8 @@ class DeterminizedAStarPlanner(
         best_objective_value = root_value
         best_action: ActionT | StopAction = STOP_ACTION
         best_path_depth = 0
+        best_path_spent = {"steps": 0.0, "episodes": 0.0}
+        over_budget_root_actions: list[ActionT] = []
         # Algorithm 3, line 3: Open <- {(b0, g=0)}.
         open_nodes: list[
             DeterminizedSearchQueueEntry[EnvironmentStateT, BeliefStateT, ActionT]
@@ -149,21 +191,32 @@ class DeterminizedAStarPlanner(
             # An identical state reached with fewer action slots has different
             # continuations. None preserves unrestricted graph-search merging.
             horizon=remaining_actions,
+            steps=None if remaining_steps is None else 0.0,
+            episodes=None if remaining_episodes is None else 0.0,
         )
         # Our sampled stopping objective J(C, b), cached per belief-space node with
-        # the cost it was evaluated at (a curtis node is reached at several costs).
-        values_by_key = {root_key: (root_value, summed_cost)}
+        # the cost it was evaluated at (a curtis node is reached at several costs). J
+        # does not read the steps or tries spent, so this cache is keyed without them.
+        values_by_key = {
+            self.node_key(
+                model=model,
+                environment_state=environment_state,
+                summed_cost=summed_cost,
+                belief_state=belief_state,
+                horizon=remaining_actions,
+            ): (root_value, summed_cost)
+        }
         # Algorithm 3, line 3: Closed <- empty; Cost <- {b0: 0}. Here zero is
         # b0's cumulative search cost g (cost-to-come), not its objective value J.
         closed: set[object] = set()
         cost = {root_key: 0.0}
         # Potential differences in J can make edges negative. A cheaper path to
         # an expanded node must therefore propagate through its descendants.
-        # Retain its sampled edges so reopening cannot redraw the determinization.
-        sampled_edges: dict[
-            object,
-            list[tuple[ActionT, EnvironmentStateT, BeliefStateT, float, float]],
-        ] = {}
+        # Retain its sampled edges so reopening cannot redraw the determinization: each
+        # as (action, index of the outcome drawn, its cost, its probability), never the
+        # child's belief. A search generates several children per node and reopens
+        # few or none, and the beliefs were most of its memory (`regenerate_children`).
+        sampled_edges: dict[object, list[tuple[ActionT, int, float, float]]] = {}
         # The shared uniforms of the "state" and "skill" draw scopes, and how many
         # draws reused one (under the key `reused`).
         outcome_uniforms: dict[object, float] = {}
@@ -247,6 +300,20 @@ class DeterminizedAStarPlanner(
             ):
                 diagnostics.action_horizon_terminal_nodes += 1
                 continue
+            spent = {
+                "steps": current_node.path_recovery_info.steps,
+                "episodes": current_node.path_recovery_info.episodes,
+            }
+            exhausted = next(
+                (unit for unit, (remaining, _) in budgets.items() if spent[unit] >= remaining),
+                None,
+            )
+            if exhausted == "steps":
+                diagnostics.step_budget_terminal_nodes += 1
+                continue
+            if exhausted == "episodes":
+                diagnostics.episode_budget_terminal_nodes += 1
+                continue
 
             edges = sampled_edges.get(current_node.cache_info.key)
             sample_new_edges = edges is None
@@ -261,7 +328,12 @@ class DeterminizedAStarPlanner(
                     outcome_uniforms=outcome_uniforms,
                 )
             else:
-                children = iter(list(edges))
+                # Rebuilt whole before any is relaxed, as the stored list was read.
+                children = iter(
+                    list(
+                        self.regenerate_children(model=model, node=current_node.belief, edges=edges)
+                    )
+                )
                 cached_successor_relaxations += len(edges)
 
             # Lazily generated, so the first expansion keeps its original sample/
@@ -274,6 +346,36 @@ class DeterminizedAStarPlanner(
                 sampled_cost,
                 estimated_observation_probability,
             ) in children:
+                next_spent = dict(spent)
+                over_budget = False
+                for unit, (remaining, taken_by) in budgets.items():
+                    forecast = taken_by(action)
+                    assert math.isfinite(forecast) and forecast >= 0, (
+                        f"forecast {unit} must be finite and non-negative"
+                    )
+                    next_spent[unit] += forecast
+                    # Checked per path, not when the edge is sampled: a cached edge can
+                    # be relaxed again from a path that has spent less.
+                    if next_spent[unit] > remaining:
+                        if (
+                            trace is not None
+                            and current_node.diagnostic_info.depth == 0
+                            and action not in over_budget_root_actions
+                        ):
+                            over_budget_root_actions.append(action)
+                            trace.record(
+                                event="action_rejected",
+                                node=0,
+                                action=DecisionLogEncoding.value(value=action),
+                                reason=f"exceeds_remaining_{unit}",
+                                **{f"forecast_{unit}": forecast, f"remaining_{unit}": remaining},
+                            )
+                        over_budget = True
+                        break
+                if over_budget:
+                    continue
+                next_steps = next_spent["steps"]
+                next_episodes = next_spent["episodes"]
                 next_cost = current_node.belief.summed_cost + sampled_cost
                 next_depth = current_node.diagnostic_info.depth + 1
                 # Only a root edge establishes the first action. Descendants inherit
@@ -285,7 +387,6 @@ class DeterminizedAStarPlanner(
                 )
                 key, value = self.compute_and_cache_stop_value(
                     values_by_key=values_by_key,
-                    diagnostics=diagnostics,
                     model=model,
                     environment_state=next_environment_state,
                     belief_state=next_belief,
@@ -294,8 +395,12 @@ class DeterminizedAStarPlanner(
                     remaining_actions=(
                         None if remaining_actions is None else remaining_actions - next_depth
                     ),
+                    steps=None if remaining_steps is None else next_steps,
+                    episodes=None if remaining_episodes is None else next_episodes,
                 )
                 child_is_new = key not in search_node_ids
+                if not child_is_new:
+                    diagnostics.merged_nodes += 1
                 child_search_node_id = search_node_ids.setdefault(key, len(search_node_ids))
                 if value == -math.inf:
                     if trace is not None and current_node.diagnostic_info.depth == 0:
@@ -378,6 +483,7 @@ class DeterminizedAStarPlanner(
                             ],
                             beats_stop=next_path_cost < 0.0,
                         )
+                        path.update({f"forecast_{unit}": next_spent[unit] for unit in budgets})
                     if self.log_full_search_tree:
                         if child_is_new:
                             trace.record(
@@ -414,6 +520,13 @@ class DeterminizedAStarPlanner(
                 if key not in cost or self.strictly_improves(
                     candidate=next_path_cost, previous=cost[key]
                 ):
+                    priority = self.priority(
+                        model=model,
+                        belief_state=next_belief,
+                        budgets=budgets,
+                        spent=next_spent,
+                        g=next_path_cost,
+                    )
                     cost[key] = next_path_cost
                     if key in closed:
                         closed.remove(key)
@@ -427,6 +540,7 @@ class DeterminizedAStarPlanner(
                         best_objective_value = value
                         best_action = first_action
                         best_path_depth = next_depth
+                        best_path_spent = next_spent
                     sequence += 1
                     heapq.heappush(
                         open_nodes,
@@ -437,6 +551,7 @@ class DeterminizedAStarPlanner(
                                 summed_cost=next_cost,
                             ),
                             g=next_path_cost,
+                            priority=priority,
                             diagnostic_info=DeterminizedNodeDiagnosticInfo(depth=next_depth),
                             cache_info=DeterminizedNodeCacheInfo(
                                 key=key,
@@ -448,6 +563,8 @@ class DeterminizedAStarPlanner(
                                 action_path=action_path,
                                 observation_surprise=cumulative_surprise,
                                 heuristic_cost=cumulative_heuristic,
+                                steps=next_steps,
+                                episodes=next_episodes,
                             ),
                         ),
                     )
@@ -457,6 +574,10 @@ class DeterminizedAStarPlanner(
             diagnostics.termination_reason = "iteration_budget"
         elif diagnostics.action_horizon_terminal_nodes:
             diagnostics.termination_reason = "action_horizon_exhausted"
+        elif diagnostics.step_budget_terminal_nodes:
+            diagnostics.termination_reason = "step_budget_exhausted"
+        elif diagnostics.episode_budget_terminal_nodes:
+            diagnostics.termination_reason = "episode_budget_exhausted"
 
         if trace is not None:
             for path in root_action_paths:
@@ -490,6 +611,18 @@ class DeterminizedAStarPlanner(
                 draw_fields.update(
                     determinized_variant=self.variant, num_rollouts=self.num_rollouts
                 )
+            if remaining_steps is not None:
+                draw_fields.update(
+                    remaining_steps=remaining_steps,
+                    selected_path_steps=best_path_spent["steps"],
+                    step_budget_terminal_nodes=diagnostics.step_budget_terminal_nodes,
+                )
+            if remaining_episodes is not None:
+                draw_fields.update(
+                    remaining_episodes=remaining_episodes,
+                    selected_path_episodes=best_path_spent["episodes"],
+                    episode_budget_terminal_nodes=diagnostics.episode_budget_terminal_nodes,
+                )
             trace.record(
                 event="search_summary",
                 node=0,
@@ -497,7 +630,7 @@ class DeterminizedAStarPlanner(
                 expanded_nodes=diagnostics.expanded_nodes,
                 traversed_nodes=iterations,
                 generated_successors=diagnostics.generated_successors,
-                unique_nodes=len(values_by_key),
+                unique_nodes=len(search_node_ids),
                 merged_nodes=diagnostics.merged_nodes,
                 reopened_nodes=reopened_nodes,
                 cached_successor_relaxations=cached_successor_relaxations,
@@ -527,6 +660,29 @@ class DeterminizedAStarPlanner(
             candidate, previous, rel_tol=1e-12, abs_tol=1e-15
         )
 
+    def priority(
+        self,
+        *,
+        model: Any,
+        belief_state: Any,
+        budgets: dict[str, Any],
+        spent: dict[str, float],
+        g: float,
+    ) -> float | None:
+        """The open-list order under `value_bound_heuristic`: g minus the most the
+        practice left could still add. The practice left is counted in the budget's own
+        tries when there is an episode budget, else in steps (one try per step at most).
+        None (order by g) when off, unbounded, or the model offers no bound."""
+        gain = getattr(model, "optimistic_gain", None)
+        if not self.value_bound_heuristic or gain is None:
+            return None
+        unit = "episodes" if "episodes" in budgets else "steps" if "steps" in budgets else None
+        if unit is None:
+            return None
+        remaining, consumes = budgets[unit]
+        tries_left = max(0.0, remaining - spent[unit])
+        return g - gain(belief_state=belief_state, tries_left=tries_left, consumes=consumes)
+
     def heuristic(self, *, node: DeterminizedSearchNode[EnvironmentStateT, BeliefStateT]) -> float:
         """Generic hook used at line 19 where Algorithm 3 adds ``alpha * h_hat``.
 
@@ -545,30 +701,66 @@ class DeterminizedAStarPlanner(
         summed_cost: float,
         belief_state: BeliefStateT,
         horizon: int | None,
+        steps: float | None = None,
+        episodes: float | None = None,
     ) -> object:
         """A search node's identity: with the accumulated cost (ours) or, as in
-        PO_DAStar, the belief alone, the cost being carried by g."""
+        PO_DAStar, the belief alone, the cost being carried by g.
+
+        Under a practice step budget ``steps``, the forecast steps the path has spent,
+        joins either key. Neither key determines it: the curtis key carries no cost at
+        all, and one cost is many step counts once a path mixes a person's ask (dear,
+        one step) with robot steps (cheap, many). Merged, a node keeps the steps of
+        whichever route reached it first or cheapest, and the budget cut then prunes
+        or admits continuations for the other route on the wrong count. With None the
+        key is the model's own.
+
+        Under a practice episode budget ``episodes``, the tries the path has spent,
+        joins the key the same way and for the same reason: one belief is reached by
+        routes that spent different numbers of tries whenever a try leaves the belief
+        where a setup action would have."""
         if self.variant == "curtis":
-            return model.belief_cache_key(
+            key = model.belief_cache_key(
                 environment_state=environment_state, belief_state=belief_state, horizon=horizon
             )
-        return model.search_cache_key(
-            environment_state=environment_state,
-            summed_cost=summed_cost,
-            belief_state=belief_state,
-            horizon=horizon,
+        else:
+            key = model.search_cache_key(
+                environment_state=environment_state,
+                summed_cost=summed_cost,
+                belief_state=belief_state,
+                horizon=horizon,
+            )
+        return self.with_spent(key=key, steps=steps, episodes=episodes)
+
+    def with_spent(self, *, key: object, steps: float | None, episodes: float | None) -> object:
+        """``key`` joined by what the path has spent of each budget in force."""
+        if episodes is None:
+            return key if steps is None else (key, self.steps_key(steps=steps))
+        return (
+            key,
+            None if steps is None else self.steps_key(steps=steps),
+            self.steps_key(steps=episodes),
         )
+
+    @staticmethod
+    def steps_key(*, steps: float) -> float:
+        """Steps spent as a merge key, independent of summation order: one multiset of
+        actions sums its forecasts (means of observed step counts, so inexact in
+        binary) to totals that differ in the last bits by order. Nine significant
+        digits, as for the model's cost key, keep those together and keep apart any
+        two totals a ten-thousandth of a step apart up to 1e5 steps."""
+        return float(f"{steps:.9g}")
 
     def generate_children(
         self,
         *,
         model: BeliefSpaceModel[EnvironmentStateT, BeliefStateT, ThetaT, ActionT],
         node: DeterminizedSearchBelief[EnvironmentStateT, BeliefStateT],
-        edges: list[tuple[ActionT, EnvironmentStateT, BeliefStateT, float, float]],
+        edges: list[tuple[ActionT, int, float, float]],
         diagnostics: DeterminizedSearchDiagnostics,
         outcome_uniforms: dict[object, float],
     ) -> Iterator[tuple[ActionT, EnvironmentStateT, BeliefStateT, float, float]]:
-        """Each valid action's children, appended to ``edges`` as they are yielded.
+        """Each valid action's children, recorded in ``edges`` as they are yielded.
 
         Ours: one sampled outcome per action (Algorithm 3, lines 14-15). Curtis: one
         child per distinct outcome, with its branch probability -- the model's, or its
@@ -598,54 +790,92 @@ class DeterminizedAStarPlanner(
                         outcome_uniforms[draw_key] = uniform
                     else:
                         diagnostics.reused_outcome_draws += 1
-                branches = [self.sample_outcome(outcomes=outcomes, action=action, uniform=uniform)]
-            for next_environment_state, sampled_cost, probability in branches:
+                index = self.sample_outcome_index(outcomes=outcomes, action=action, uniform=uniform)
+                branches = [(index, outcomes[index][2])]
+            for index, probability in branches:
+                next_environment_state, sampled_cost, _ = outcomes[index]
                 next_belief = model.compute_next_belief_state(
                     belief_state=node.belief_state,
                     environment_state=node.environment_state,
                     potential_next_environment_state=next_environment_state,
                     practice_action=action,
                 )
-                edge = (action, next_environment_state, next_belief, sampled_cost, probability)
-                edges.append(edge)
+                edges.append((action, index, sampled_cost, probability))
                 diagnostics.generated_successors += 1
-                yield edge
+                yield action, next_environment_state, next_belief, sampled_cost, probability
+
+    @staticmethod
+    def regenerate_children(
+        *,
+        model: BeliefSpaceModel[EnvironmentStateT, BeliefStateT, ThetaT, ActionT],
+        node: DeterminizedSearchBelief[EnvironmentStateT, BeliefStateT],
+        edges: list[tuple[ActionT, int, float, float]],
+    ) -> Iterator[tuple[ActionT, EnvironmentStateT, BeliefStateT, float, float]]:
+        """A reopened node's children, rebuilt from the outcomes its first expansion drew.
+
+        The outcome distribution is recomputed from the reopened node and each recorded
+        outcome taken by its index, with the cost and probability recorded with it; so a
+        reopening draws nothing and charges each edge what it was first charged.
+        `transition_outcomes` and `compute_next_belief_state` are deterministic in their
+        arguments (a model's, the tests'), and the reopened node is the node first
+        expanded: one key, so one belief up to what the key leaves out (under curtis,
+        the accumulated cost, which the path's g carries)."""
+        outcomes: list[tuple[EnvironmentStateT, float, float]] = []
+        last_action: ActionT | None = None
+        for action, index, sampled_cost, probability in edges:
+            if last_action is None or action is not last_action:
+                outcomes = model.transition_outcomes(
+                    environment_state=node.environment_state,
+                    practice_action=action,
+                    belief_state=node.belief_state,
+                )
+                last_action = action
+            next_environment_state = outcomes[index][0]
+            next_belief = model.compute_next_belief_state(
+                belief_state=node.belief_state,
+                environment_state=node.environment_state,
+                potential_next_environment_state=next_environment_state,
+                practice_action=action,
+            )
+            yield action, next_environment_state, next_belief, sampled_cost, probability
 
     def branch_outcomes(
         self,
         *,
         outcomes: list[tuple[EnvironmentStateT, float, float]],
         action: ActionT,
-    ) -> list[tuple[EnvironmentStateT, float, float]]:
-        """PO_DAStar's branches: every outcome at its own probability, or the distinct
-        outcomes of ``num_rollouts`` draws at their empirical frequency."""
+    ) -> list[tuple[int, float]]:
+        """PO_DAStar's branches, as (outcome index, branch probability): every outcome at
+        its own probability, or the distinct outcomes of ``num_rollouts`` draws at their
+        empirical frequency."""
         assert outcomes, f"action {action!r} has no chance outcomes"
         if self.num_rollouts is None:
-            return list(outcomes)
+            return [(index, outcome[2]) for index, outcome in enumerate(outcomes)]
         probabilities = np.fromiter((outcome[2] for outcome in outcomes), dtype=np.float64)
         draws = self.rng.choice(
             len(outcomes), size=self.num_rollouts, p=probabilities / probabilities.sum()
         )
         counts = np.bincount(draws, minlength=len(outcomes))
-        return [
-            (outcome[0], outcome[1], count / self.num_rollouts)
-            for outcome, count in zip(outcomes, counts, strict=True)
-            if count
-        ]
+        return [(index, count / self.num_rollouts) for index, count in enumerate(counts) if count]
 
     def compute_and_cache_stop_value(
         self,
         *,
         values_by_key: dict[object, tuple[float, float]],
-        diagnostics: DeterminizedSearchDiagnostics,
         model: BeliefSpaceModel[EnvironmentStateT, BeliefStateT, ThetaT, ActionT],
         environment_state: EnvironmentStateT,
         belief_state: BeliefStateT,
         summed_cost: float,
         num_samples: int,
         remaining_actions: int | None = None,
+        steps: float | None = None,
+        episodes: float | None = None,
     ) -> tuple[object, float]:
         """Return the node key and J(C, b), computing J on a cache miss.
+
+        J is cached by the model's key alone; ``steps`` and ``episodes`` only join the
+        node key that is returned, so one belief reached after different step or try
+        counts is valued once.
 
         A curtis node is one belief reached at several costs. G separates into a
         policy-value term and a cost term, so J(C, b) = J(C', b) + G(0, C) - G(0, C'):
@@ -659,19 +889,19 @@ class DeterminizedAStarPlanner(
             belief_state=belief_state,
             horizon=remaining_actions,
         )
+        node_key = self.with_spent(key=key, steps=steps, episodes=episodes)
         cached = values_by_key.get(key)
         if cached is not None:
-            diagnostics.merged_nodes += 1
             cached_value, cached_cost = cached
             # Ours keys the cost itself, so a hit is the same cost up to `cost_key`.
             if self.variant != "curtis" or cached_cost == summed_cost:
-                return key, cached_value
+                return node_key, cached_value
             if cached_value != -math.inf:
                 shift = model.G(policy_value=0.0, summed_cost=summed_cost) - model.G(
                     policy_value=0.0, summed_cost=cached_cost
                 )
                 if not math.isnan(shift):
-                    return key, cached_value + shift
+                    return node_key, cached_value + shift
         value = model.J(
             belief_state=belief_state,
             summed_cost=summed_cost,
@@ -682,7 +912,7 @@ class DeterminizedAStarPlanner(
         )
         if cached is None or value != -math.inf:
             values_by_key[key] = (value, summed_cost)
-        return key, value
+        return node_key, value
 
     def sample_outcome(
         self,
@@ -691,7 +921,19 @@ class DeterminizedAStarPlanner(
         action: ActionT,
         uniform: float | None = None,
     ) -> tuple[EnvironmentStateT, float, float]:
-        """Validate a chance distribution and sample one determinized successor.
+        """Validate a chance distribution and sample one determinized successor."""
+        return outcomes[
+            self.sample_outcome_index(outcomes=outcomes, action=action, uniform=uniform)
+        ]
+
+    def sample_outcome_index(
+        self,
+        *,
+        outcomes: list[tuple[EnvironmentStateT, float, float]],
+        action: ActionT,
+        uniform: float | None = None,
+    ) -> int:
+        """`sample_outcome`'s draw, as the index of the outcome it picks.
 
         A given ``uniform`` goes through the CDF exactly as ``Generator.choice`` maps
         its own draw, so equal distributions given equal uniforms agree."""
@@ -715,4 +957,4 @@ class DeterminizedAStarPlanner(
         assert math.isfinite(outcome[1]) and outcome[1] >= 0, (
             "sampled_cost must be finite and non-negative"
         )
-        return outcome
+        return outcome_index
