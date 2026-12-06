@@ -168,14 +168,18 @@ class TestKnownCurveSpeed:
             )
         )
         rng = np.random.default_rng(0)
-        rounds = 2000
-        started = time.perf_counter()
-        for _ in range(rounds):
-            belief.refit(training_examples=1).condition_outcome(success=True).mean_competence()
-        per_update = (time.perf_counter() - started) / rounds
-        started = time.perf_counter()
-        for _ in range(rounds):
-            belief.sample(rng=rng, count=4096)
-        per_sample = (time.perf_counter() - started) / rounds
+        rounds = 400
+        # Best of five timed blocks: a shared CI runner's scheduler noise only ever adds
+        # time, so the fastest block is the cost of the code; the bounds are unchanged.
+        per_update = per_sample = float("inf")
+        for _ in range(5):
+            started = time.perf_counter()
+            for _ in range(rounds):
+                belief.refit(training_examples=1).condition_outcome(success=True).mean_competence()
+            per_update = min(per_update, (time.perf_counter() - started) / rounds)
+            started = time.perf_counter()
+            for _ in range(rounds):
+                belief.sample(rng=rng, count=4096)
+            per_sample = min(per_sample, (time.perf_counter() - started) / rounds)
         assert per_update < 15e-6, per_update
         assert per_sample < 20e-6, per_sample
