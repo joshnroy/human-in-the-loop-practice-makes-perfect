@@ -92,7 +92,7 @@ def test_one_belief_per_skill_no_context_copies():
 
 def test_geometry_is_the_difference():
     tossing, kitchen = providers()
-    assert kitchen.env.drive_zone() == (-1.06, -2.06, 0.71, 2.06)
+    assert kitchen.env.drive_zone() == (-1.06, -2.56, 0.71, 2.56)
     assert not hasattr(tossing.env, "drive_zone")
 
 

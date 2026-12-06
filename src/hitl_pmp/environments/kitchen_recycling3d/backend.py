@@ -187,6 +187,34 @@ class KitchenKinderBackend(KinderBackend):
             if self._planning_scenes is not None:
                 self._planning_scenes.release_since(mark=mark)
 
+    def run_pour_bin(self) -> ControllerRun:
+        """Tossing3D's dump, with the bin at `simulation_dump_bin_mass` while it runs and
+        its toss mass restored afterwards, whatever the dump does (`domain.py` says why:
+        a bin heavy enough not to tip under a toss is too heavy for the rim grasp)."""
+        toss_mass = self.kitchen_config.simulation_bin_mass
+        self._set_bin_mass(kg=self.kitchen_config.simulation_dump_bin_mass)
+        try:
+            return super().run_pour_bin()
+        finally:
+            self._set_bin_mass(kg=toss_mass)
+
+    def _set_bin_mass(self, *, kg: float) -> None:
+        """Rescale the bin body's mass and inertia, and the subtree mass of it and every
+        ancestor, which `BinPourController` reads for its gravity compensation."""
+        model = self._object_centric()._robot_env.sim.model.mj_model  # noqa: SLF001
+        body = int(model.body(self.bin_name).id)
+        if model.body_mass[body] == kg:
+            return
+        change = kg - float(model.body_mass[body])
+        model.body_inertia[body] *= kg / float(model.body_mass[body])
+        model.body_mass[body] = kg
+        ancestor = body
+        while True:
+            model.body_subtreemass[ancestor] += change
+            if ancestor == 0:
+                break
+            ancestor = int(model.body_parentid[ancestor])
+
     def close(self) -> None:
         if self._planning_scenes is not None:
             self._planning_scenes.dispose()
