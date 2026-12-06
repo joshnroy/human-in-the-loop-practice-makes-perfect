@@ -114,7 +114,10 @@ class EesCli:
     def always_ask_reset(*, args: argparse.Namespace) -> AlwaysAskReset | None:
         if not args.always_ask_reset:
             return None
-        return AlwaysAskReset(cost=args.always_ask_reset_cost)
+        return AlwaysAskReset(
+            cost=args.always_ask_reset_cost,
+            after_stop_only_session=getattr(args, "always_ask_stop_only_reset", True),
+        )
 
     @staticmethod
     def add_arguments(*, parser: argparse.ArgumentParser) -> None:
@@ -308,6 +311,14 @@ class EesCli:
             "every skill with continuous parameters, success or failure, and whenever the "
             "goal is unreachable without a human. The planner still chooses every robot "
             "action. Off by default.",
+        )
+        parser.add_argument(
+            "--always-ask-stop-only-reset",
+            action=argparse.BooleanOptionalAction,
+            default=True,
+            help="With --always-ask-reset: also force the reset after a practice session "
+            "that was only a STOP (default on). --no-always-ask-stop-only-reset asks only "
+            "after parameterized skills and when stranded, as the Tossing v13h runs did.",
         )
         parser.add_argument(
             "--always-ask-reset-cost",

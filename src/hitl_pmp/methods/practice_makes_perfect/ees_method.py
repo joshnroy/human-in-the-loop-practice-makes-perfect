@@ -1356,7 +1356,7 @@ class EesMethod(Method):
         its price, for the harness to execute at that session's end, or `None` without
         the wrapper. Recorded like the wrapper's other forced resets."""
         rule = self.always_ask_reset
-        if rule is None:
+        if rule is None or not rule.after_stop_only_session:
             return None
         consecutive = rule.record_forced(reason=STOP_ONLY_SESSION)
         cost = self.start_reset_cost()
