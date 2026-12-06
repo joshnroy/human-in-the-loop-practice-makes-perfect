@@ -303,6 +303,14 @@ jobs:
           name: junit-unit-${{ matrix.shard }}
           path: ${{ runner.temp }}/junit-unit.xml
           retention-days: 14
+      # Says in the job summary when tests/ci_shard_durations.json needs regenerating.
+      # Advisory only: a stale file costs balance, never coverage, so it never fails.
+      - name: Report how stale the shard durations file is
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        run: |
+          python -m tests.ci_shard --report "$RUNNER_TEMP/junit-unit.xml" | tee "$RUNNER_TEMP/staleness.md"
+          grep -v '^::' "$RUNNER_TEMP/staleness.md" >> "$GITHUB_STEP_SUMMARY"
 
   test-analysis:
     name: "test / historical analysis (main only)"
@@ -427,10 +435,12 @@ jobs:
     # `--shard-count` below. `fail-fast: false` so one failing shard still lets the others
     # report every failure, as the single job did. The aggregate `test` check sees one
     # `needs.test-tossing3d.result`, which is `success` only if every shard passed.
+    # 8 shards, not 4: by 1 Dec the job held ~290 test-min (four shards ran 30-45 min of
+    # pytest each); 8 predicts ~18 min per shard, above the heaviest unit (~12 min).
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3]
+        shard: [0, 1, 2, 3, 4, 5, 6, 7]
     env: *kinder_env
     steps:
       # The mirror sometimes serves these ~17 MB at ~46 kB/s (9/49 installs took 5.7-8.8
@@ -558,7 +568,7 @@ jobs:
       - name: Pytest — Tossing3D, SweepOffShelf3D, and Pouring3D (MuJoCo/OSMesa)
         run: |
           echo "runner: $(nproc) vCPU, $(free -g | awk '/Mem:/ {print $2}') GiB"
-          pytest -q -n auto --dist loadgroup --durations=25 -m "$PYTEST_MARK_EXPR" --shard-count 4 --shard-index ${{ matrix.shard }} --junitxml="$RUNNER_TEMP/junit-tossing3d.xml" tests/environments/tossing3d tests/environments/sweepoffshelf3d tests/environments/pouring3d tests/environments/kitchen_recycling3d tests/environments/racktoserving3d --ignore=tests/environments/tossing3d/real
+          pytest -q -n auto --dist loadgroup --durations=25 -m "$PYTEST_MARK_EXPR" --shard-count 8 --shard-index ${{ matrix.shard }} --junitxml="$RUNNER_TEMP/junit-tossing3d.xml" tests/environments/tossing3d tests/environments/sweepoffshelf3d tests/environments/pouring3d tests/environments/kitchen_recycling3d tests/environments/racktoserving3d --ignore=tests/environments/tossing3d/real
         env:
           FD_EXEC_PATH: ${{ github.workspace }}/downward
       # The input to `python -m tests.ci_shard junit*.xml`, which rebalances the shards.
@@ -569,6 +579,14 @@ jobs:
           name: junit-tossing3d-${{ matrix.shard }}
           path: ${{ runner.temp }}/junit-tossing3d.xml
           retention-days: 14
+      # Says in the job summary when tests/ci_shard_durations.json needs regenerating.
+      # Advisory only: a stale file costs balance, never coverage, so it never fails.
+      - name: Report how stale the shard durations file is
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        run: |
+          python -m tests.ci_shard --report "$RUNNER_TEMP/junit-tossing3d.xml" | tee "$RUNNER_TEMP/staleness.md"
+          grep -v '^::' "$RUNNER_TEMP/staleness.md" >> "$GITHUB_STEP_SUMMARY"
 
   test-scripts:
     name: "test / scripts & reproducibility"

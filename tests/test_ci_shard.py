@@ -87,12 +87,41 @@ def test_a_light_group_is_never_split() -> None:
     ]
 
 
-def test_a_test_with_no_recorded_duration_weighs_the_median() -> None:
+def test_a_test_with_no_recorded_duration_weighs_the_mean() -> None:
+    """Most tests record ~0 s, so the median priced every new physics test as free: a
+    file a month stale dealt 132 known test-min while the suite took 344."""
     units = CiShard.units(
         items=[("a::x", None), ("a::y", None), ("a::z", None), ("new::t", None)],
         durations={"a::x": 1.0, "a::y": 2.0, "a::z": 30.0},
     )
-    assert {unit.key: unit.weight for unit in units}["new::t"] == 2.0
+    assert {unit.key: unit.weight for unit in units}["new::t"] == 11.0
+
+
+def test_staleness_counts_the_measured_tests_the_committed_file_lacks() -> None:
+    report = CiShard.staleness(
+        measured={"a::x": 60.0, "a::y": 0.5, "new::t": 120.0, "new::u": 0.0},
+        committed={"a::x": 50.0, "a::y": 0.4, "gone::t": 9.0},
+    )
+    assert report.missing == {"new::t": 120.0, "new::u": 0.0}
+    assert (len(report.missing), len(report.measured)) == (2, 4)
+    assert report.missing_share == pytest.approx(120.0 / 180.5)
+    assert report.stale
+    assert "2/4 tests" in report.summary()
+
+
+def test_a_fresh_file_is_not_stale() -> None:
+    report = CiShard.staleness(measured={"a::x": 60.0, "new::t": 0.2}, committed={"a::x": 50.0})
+    assert not report.stale
+    assert "1/2 tests" in report.summary()
+
+
+@pytest.mark.parametrize("job_id", ["test-tossing3d", "test-unit"])
+def test_the_staleness_report_can_never_fail_a_shard(*, job_id: str) -> None:
+    """The report says when to regenerate the file; a stale file must cost balance only."""
+    job = yaml.safe_load(CI_WORKFLOW.read_text(encoding="utf-8"))["jobs"][job_id]
+    (step,) = [s for s in job["steps"] if "tests.ci_shard --report" in s.get("run", "")]
+    assert step["continue-on-error"] is True
+    assert step["if"] == "${{ !cancelled() }}"
 
 
 def test_the_shipped_durations_file_parses_and_is_keyed_by_node_id() -> None:

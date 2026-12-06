@@ -7,11 +7,13 @@ every extra shard holding some of them builds again. The one exception is a grou
 enough to set the floor of whichever shard got it: it is cut into contiguous chunks on
 distinct shards (`split`). Units are weighted by `ci_shard_durations.json` (seconds per
 node id, measured on CI) and dealt out longest-first to the least-loaded shard. A test
-missing from that file, being new or renamed, weighs the median: a stale file costs
+missing from that file, being new or renamed, weighs the mean: a stale file costs
 balance, never coverage.
 
 Regenerate the file from one CI run's `junit-*` artifacts (every sharded job's):
-`python -m tests.ci_shard junit-*/*.xml`.
+`python -m tests.ci_shard junit-*/*.xml`. Each sharded job also runs
+`python -m tests.ci_shard --report <its junit>`, which says in the job summary how much
+of that shard's measured time the committed file did not know about; it never fails.
 """
 
 import itertools
@@ -41,13 +43,50 @@ class ShardUnit(BaseModel):
         return self.test_weights or [self.weight / len(self.nodeids)] * len(self.nodeids)
 
 
+class Staleness(BaseModel):
+    """What one CI run measured that the committed durations file has no entry for."""
+
+    measured: dict[str, float]
+    missing: dict[str, float]
+
+    @property
+    def missing_share(self) -> float:
+        total = sum(self.measured.values())
+        return sum(self.missing.values()) / total if total else 0.0
+
+    @property
+    def stale(self) -> bool:
+        return self.missing_share > CiShard.STALE_SHARE
+
+    def summary(self) -> str:
+        minutes = sum(self.missing.values()) / 60
+        total = sum(self.measured.values()) / 60
+        verdict = (
+            "**stale**: regenerate with `python -m tests.ci_shard junit-*/*.xml`"
+            if self.stale
+            else "fresh enough"
+        )
+        lines = [
+            "### Shard durations file",
+            f"{len(self.missing)}/{len(self.measured)} tests here have no recorded duration;"
+            f" they took {minutes:.1f}/{total:.1f} test-min"
+            f" ({self.missing_share:.0%}). The file is {verdict}.",
+        ]
+        heaviest = sorted(self.missing.items(), key=lambda kv: -kv[1])[:5]
+        lines += [f"- `{nodeid}`: {seconds / 60:.1f} min" for nodeid, seconds in heaviest]
+        return "\n".join(lines)
+
+
 class CiShard:
     DURATIONS = Path(__file__).with_name("ci_shard_durations.json")
     # xdist workers per shard: `-n auto` counts the 2 physical cores of a 4-vCPU runner.
     WORKERS_PER_SHARD = 2
-    # Most tests round to 0.00 s, so the median default is often 0; a floor keeps ties
+    # Most tests round to 0.00 s, so many weigh 0; a floor keeps ties
     # among them broken by unit count rather than all landing on shard 0.
     MIN_WEIGHT = 0.01
+    # Share of a shard's measured time spent in tests the file does not know before the
+    # report calls it stale. Unknown tests are priced at the mean, so a few are harmless.
+    STALE_SHARE = 0.1
 
     @staticmethod
     def add_options(*, parser: pytest.Parser) -> None:
@@ -89,7 +128,7 @@ class CiShard:
     def units(
         *, items: list[tuple[str, str | None]], durations: dict[str, float]
     ) -> list[ShardUnit]:
-        default = statistics.median(durations.values()) if durations else 1.0
+        default = statistics.fmean(durations.values()) if durations else 1.0
         units: dict[str, ShardUnit] = {}
         for nodeid, group in items:
             key = f"group:{group}" if group is not None else nodeid
@@ -132,11 +171,37 @@ class CiShard:
         return {nodeid: round(statistics.fmean(ts), 2) for nodeid, ts in sorted(times.items())}
 
     @staticmethod
-    def main(*, argv: list[str]) -> None:
-        """`python -m tests.ci_shard junit.xml ...` rewrites `ci_shard_durations.json`."""
-        durations = CiShard.durations_from_junit(
-            paths=[Path(arg) for arg in argv], repo=Path(__file__).resolve().parents[1]
+    def staleness(*, measured: dict[str, float], committed: dict[str, float]) -> Staleness:
+        return Staleness(
+            measured=measured,
+            missing={nodeid: t for nodeid, t in measured.items() if nodeid not in committed},
         )
+
+    @staticmethod
+    def main(*, argv: list[str]) -> None:
+        """`python -m tests.ci_shard junit.xml ...` rewrites `ci_shard_durations.json`.
+
+        With `--report` first it rewrites nothing: it prints how stale the committed file
+        is against those reports, and a `::warning::` line for GitHub when it is stale.
+        """
+        report = argv[:1] == ["--report"]
+        durations = CiShard.durations_from_junit(
+            paths=[Path(arg) for arg in (argv[1:] if report else argv)],
+            repo=Path(__file__).resolve().parents[1],
+        )
+        if report:
+            staleness = CiShard.staleness(
+                measured=durations,
+                committed=json.loads(CiShard.DURATIONS.read_text(encoding="utf-8")),
+            )
+            if staleness.stale:
+                print(
+                    "::warning title=Stale shard durations::"
+                    f"{staleness.missing_share:.0%} of this shard's test time is in tests"
+                    " tests/ci_shard_durations.json does not know; see the job summary."
+                )
+            print(staleness.summary())
+            return
         CiShard.DURATIONS.write_text(json.dumps(durations, indent=0) + "\n", encoding="utf-8")
         print(f"{len(durations)} tests, {sum(durations.values()) / 60:.1f} min in total")
 
