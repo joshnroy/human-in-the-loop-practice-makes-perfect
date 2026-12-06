@@ -24,9 +24,6 @@ from hitl_pmp.methods.belief_space.competence_inference.models import (
     particle_transition,
     phi_support,
 )
-from hitl_pmp.methods.belief_space.types.particle_filter_belief import (
-    create_fixed_performance_cost_prior,
-)
 
 
 def _belief(
@@ -180,26 +177,6 @@ def test_learning_rate_is_implicitly_updated_from_cross_cycle_sf(
     assert failed.mean_learning_rate() < predicted.mean_learning_rate()
     with pytest.raises(ValueError, match="direct observations are unsupported"):
         belief.condition_learning_rate(observed_learning_rate=0.5)
-
-
-@pytest.mark.parametrize("model", ["global_curve", "local_trend"])
-@pytest.mark.parametrize("engine", ["particle", "grid"])
-def test_execution_cost_filter_is_identical_and_independent(
-    *, model: CompetenceModel, engine: InferenceEngine
-) -> None:
-    belief = _belief(model=model, engine=engine)
-    cost = create_fixed_performance_cost_prior(
-        num_particles=1024, seed=11, competence=1.0, learning_rate=0.0
-    )
-    original_cost = cost.signature()
-    belief = belief.condition_outcome(success=True).refit(training_examples=2)
-    assert belief.cost_belief.signature() == original_cost
-    for index, observation in enumerate([1.0, 1.2, 0.9, 1.1, 5.0, 1.0]):
-        cost = cost.condition_cost(observed_cost=observation)
-        belief = belief.condition_execution(success=index % 2 == 0, observed_cost=observation)
-        assert belief.cost_belief.signature() == cost.signature()
-        assert belief.mean_cost() == cost.mean_cost()
-    assert cost.resampling_count > 0
 
 
 @pytest.mark.parametrize("model", ["global_curve", "local_trend"])

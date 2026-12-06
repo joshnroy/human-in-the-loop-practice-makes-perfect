@@ -727,7 +727,6 @@ class Tossing3DPomdpMethod(EesMethod):
             ground_skill=ground_skill,
             success=success,
             was_random_exploration=was_random_exploration,
-            observed_cost=None,
             consultation=consultation,
             admitted=admitted,
             sampler_has_success=sampler_has_success,
@@ -874,7 +873,6 @@ class Tossing3DPomdpMethod(EesMethod):
             ground_skill=reset,
             success=success,
             was_random_exploration=False,
-            observed_cost=None,
         )
         self._pending_reset = None
         self.record_diagnostic(

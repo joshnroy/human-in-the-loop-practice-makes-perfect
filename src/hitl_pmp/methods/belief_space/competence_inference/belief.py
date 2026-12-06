@@ -163,14 +163,6 @@ class BayesianSkillBelief(SkillBelief):
             }
         )
 
-    def condition_execution(self, *, success: bool, observed_cost: float) -> Self:
-        return self.condition_outcome(success=success).condition_cost(observed_cost=observed_cost)
-
-    def condition_cost(self, *, observed_cost: float) -> Self:
-        return self.model_copy(
-            update={"cost_belief": self.cost_belief.condition_cost(observed_cost=observed_cost)}
-        )
-
     def condition_learning_rate(self, *, observed_learning_rate: float) -> Self:
         del observed_learning_rate
         raise ValueError(
