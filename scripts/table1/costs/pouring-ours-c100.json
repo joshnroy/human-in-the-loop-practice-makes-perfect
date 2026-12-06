@@ -1,0 +1,17 @@
+{
+  "robot_step": {
+    "value": 0.01
+  },
+  "human_skills": {
+    "human_bulk_pour_back": {
+      "cost": {
+        "value": 100
+      },
+      "duration": {
+        "value": 1
+      }
+    }
+  },
+  "human_weight": 1,
+  "objective_lambda": 0.0003
+}

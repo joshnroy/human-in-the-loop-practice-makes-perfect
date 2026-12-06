@@ -1,0 +1,20 @@
+{
+  "robot_step": {
+    "value": 0.0,
+    "function": "hitl_pmp.environments.tworoutes.costs:robot_step"
+  },
+  "human_skills": {
+    "human_reset": {
+      "cost": {
+        "value": 0.2,
+        "function": null
+      },
+      "duration": {
+        "value": 1.0,
+        "function": null
+      }
+    }
+  },
+  "human_weight": 1.0,
+  "objective_lambda": 1.0
+}
