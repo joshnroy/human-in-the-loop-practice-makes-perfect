@@ -7,13 +7,17 @@ from typing import Any, get_args
 from hitl_pmp.cli_protocols import EnvironmentCli
 from hitl_pmp.core.method.skill_provider import SkillProvider
 from hitl_pmp.core.practice_costs import SkillStepCosts
+from hitl_pmp.core.problem.human.types import SAMPLED_START_RESET_SKILL_NAME
 from hitl_pmp.methods.belief_space.practice_domain import (
     SWEEP_OFF_SHELF_DOMAIN,
     TOSSING3D_DOMAIN,
     PracticeDomain,
 )
 from hitl_pmp.methods.belief_space.rewarded_routes_domain import RewardedRoutesPracticeDomain
-from hitl_pmp.methods.belief_space.skill_plans_domain import SkillPlansPracticeDomain
+from hitl_pmp.methods.belief_space.skill_plans_domain import (
+    POURING_KITCHEN_SKILL_STEPS,
+    SkillPlansPracticeDomain,
+)
 from hitl_pmp.methods.belief_space.tossing3d_method import Tossing3DPomdpMethod
 from hitl_pmp.methods.belief_space.types.competence_evidence import CompetenceEvidence
 from hitl_pmp.methods.belief_space.types.determinized import DeterminizedVariant, DrawScope
@@ -134,6 +138,7 @@ class EesCli:
             trigger_skills=None if skills is None else frozenset(skills),
             failure_trigger_skills=None if failure_skills is None else frozenset(failure_skills),
             after_stop_only_session=getattr(args, "always_ask_stop_only_reset", True),
+            skill=getattr(args, "always_ask_reset_skill", SAMPLED_START_RESET_SKILL_NAME),
         )
 
     @staticmethod
@@ -457,6 +462,14 @@ class EesCli:
             "after parameterized skills and when stranded, as the Tossing v13h runs did.",
         )
         parser.add_argument(
+            "--always-ask-reset-skill",
+            default=SAMPLED_START_RESET_SKILL_NAME,
+            help="The human reset --always-ask-reset forces, by its cost-file name: the "
+            "full reset to a sampled start (default), or a domain's own human reset for a "
+            "domain that cannot re-sample its scene mid-practice (pouring: "
+            "human_bulk_pour_back).",
+        )
+        parser.add_argument(
             "--always-ask-reset-cost",
             type=float,
             default=None,
@@ -533,9 +546,12 @@ class EesCli:
         that is EES with a different practice-target choice (`DpCli`)."""
         if args.record_ees_decisions and args.output_dir is None:
             raise ValueError("--record-ees-decisions requires --output-dir")
-        preview = getattr(args, "ees_preview_test_goals", False)
+        # DpCli.run rejects the EES flag, so at most one of the two is set.
+        dp_preview = getattr(args, "dp_preview_test_goals", False)
+        preview = dp_preview or getattr(args, "ees_preview_test_goals", False)
         if preview and not ctx.test_task_goals:
-            raise ValueError(f"--ees-preview-test-goals: --env {args.env} enumerates no test goals")
+            flag = "--dp-preview-test-goals" if dp_preview else "--ees-preview-test-goals"
+            raise ValueError(f"{flag}: --env {args.env} enumerates no test goals")
         prior = EesCli.competence_prior(args=args)
         if prior is None:
             prior = (args.ees_prior_alpha, args.ees_prior_beta)
@@ -862,6 +878,15 @@ class Tossing3DPomdpCli(EesCli):
             "session boundary: an approximation.",
         )
         parser.add_argument(
+            "--pomdp-merge-interchangeable-outcomes",
+            action=argparse.BooleanOptionalAction,
+            default=True,
+            help="pouring3d_kitchen: merge forecast outcomes that differ only by which "
+            "dumpling is which, and pool each robot skill's cost forecast over its "
+            "groundings (bc508225e, fix B). --no- restores the Table I never-ask and "
+            "always-ask trees, which predate it. No effect on other environments.",
+        )
+        parser.add_argument(
             "--pomdp-plan-within-step-budget",
             action=argparse.BooleanOptionalAction,
             default=True,
@@ -947,7 +972,15 @@ class Tossing3DPomdpCli(EesCli):
                     ("PickPitcher", f"Pour{k}", "PlacePitcherAtHome") for k in counts
                 ),
                 belief_sources=(
-                    *((name, PracticeExampleSource.OUTCOME) for name in support),
+                    *(
+                        (
+                            name,
+                            PracticeExampleSource.NO_TRAINING
+                            if name == reset_name
+                            else PracticeExampleSource.OUTCOME,
+                        )
+                        for name in support
+                    ),
                     *((name, PracticeExampleSource.SAMPLER) for name in pours),
                 ),
                 initial_competence_alpha=1.0,
@@ -957,6 +990,13 @@ class Tossing3DPomdpCli(EesCli):
                 deterministic_skills=frozenset() if kitchen else frozenset({"Wait"}),
                 human_skill_names=frozenset({reset_name}),
                 failure_effect_skills=frozenset((*support, *pours)),
+                # Measured on the kitchen only; pouring3d keeps a P(solve)-only value.
+                skill_steps=POURING_KITCHEN_SKILL_STEPS if kitchen else {},
+                # A kitchen pour's success alternatives differ only by which dumpling
+                # leaves; one branch per subset charged Pour1 and Pour2 a surprise
+                # Pour3 never paid.
+                merge_interchangeable_outcomes=kitchen
+                and getattr(args, "pomdp_merge_interchangeable_outcomes", True),
             )
         if domain is None:
             raise ValueError(
@@ -1260,6 +1300,14 @@ class DpCli(EesCli):
             default=fields["dp_max_states"].default,
             help="Raise rather than approximate when the reachable deployment MDP "
             "exceeds this many symbolic states.",
+        )
+        parser.add_argument(
+            "--dp-preview-test-goals",
+            action="store_true",
+            help="DP's twin of --ees-preview-test-goals: DP's deployment MDP weighs each "
+            "goal of the domain's test-task distribution once, and no training task, and "
+            "every robot skill on those goals' plans is a practice candidate from the "
+            "start. Without it DP solves only for the training tasks' goals.",
         )
 
     @staticmethod

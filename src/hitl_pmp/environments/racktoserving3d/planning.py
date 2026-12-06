@@ -556,6 +556,7 @@ class ScraperMotionPlanner:
                     held=held,
                     ignore=ignored,
                     also_collides=lambda pose: not within(np.array([pose.x, pose.y, pose.theta()])),
+                    escape_blocked_start=False,
                     **(
                         {}
                         if step is None

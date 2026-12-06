@@ -268,10 +268,16 @@ class _Renamer(BaseModel):
                 )
                 for effect in skill.conditional_ignore_effects
             ),
+            frozenset(
+                (frozenset(alternative.add_effects), frozenset(alternative.delete_effects))
+                for alternative in skill.success_alternatives
+            ),
         )
 
     def rename_signature(self, *, signature: Signature, mapping: Mapping) -> Signature:
-        name, cost, pre, add, delete, conditional, ignore, conditional_ignore = signature
+        name, cost, pre, add, delete, conditional, ignore, conditional_ignore, alternatives = (
+            signature
+        )
         return (
             name,
             cost,
@@ -290,11 +296,18 @@ class _Renamer(BaseModel):
                 (self.rename_atoms(atoms=conditions, mapping=mapping), predicates)
                 for conditions, predicates in cast(ConditionalIgnoreSignature, conditional_ignore)
             ),
+            frozenset(
+                (
+                    self.rename_atoms(atoms=adds, mapping=mapping),
+                    self.rename_atoms(atoms=deletes, mapping=mapping),
+                )
+                for adds, deletes in alternatives  # type: ignore[attr-defined]
+            ),
         )
 
     @staticmethod
     def signature_atoms(*, signature: Signature) -> Iterable[GroundAtom]:
-        _, _, pre, add, delete, conditional, _, conditional_ignore = signature
+        _, _, pre, add, delete, conditional, _, conditional_ignore, alternatives = signature
         yield from pre  # type: ignore[misc]
         yield from add  # type: ignore[misc]
         yield from delete  # type: ignore[misc]
@@ -303,6 +316,9 @@ class _Renamer(BaseModel):
             yield from adds
         for conditions, _ in cast(ConditionalIgnoreSignature, conditional_ignore):
             yield from conditions
+        for adds, deletes in alternatives:  # type: ignore[attr-defined]
+            yield from adds
+            yield from deletes
 
     def record(self, *, record: FailureEffectCount, mapping: Mapping) -> Signature:
         return self.rename_record(

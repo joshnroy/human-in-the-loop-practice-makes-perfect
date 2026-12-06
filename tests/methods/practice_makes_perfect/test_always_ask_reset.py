@@ -16,6 +16,7 @@ import pytest
 from pydantic import BaseModel, ConfigDict
 
 from hitl_pmp.core.method.method import (
+    HumanCubeBinResetRequested,
     HumanStartResetRequested,
     InteractionComplete,
 )
@@ -725,29 +726,6 @@ def test_the_wrapper_drops_only_the_tossing3d_human_reset_belief(
     )
 
 
-@pytest.mark.parametrize("name", sorted(DOMAINS))
-def test_the_stop_only_session_reset_can_be_turned_off(*, name: str, world: _World) -> None:
-    """Rule 3 off (Josh, 14 Nov 2026, the Tossing v13h runs): a STOP-only session owes
-    no reset, so the wrapper asks once per parameterized attempt like a method without
-    it. The other two triggers are untouched."""
-    del world
-    domain = DOMAINS[name]()
-    domain.method.always_ask_reset = AlwaysAskReset(cost=PRICE, after_stop_only_session=False)
-    assert domain.method.stop_only_session_reset() is None
-    assert _rule(domain=domain).forced == {}
-
-
-def test_the_cli_keeps_the_stop_only_session_reset_on_unless_told_otherwise() -> None:
-    parser = argparse.ArgumentParser()
-    EesCli.add_arguments(parser=parser)
-    default = EesCli.always_ask_reset(args=parser.parse_args(["--always-ask-reset"]))
-    assert default is not None and default.after_stop_only_session
-    off = EesCli.always_ask_reset(
-        args=parser.parse_args(["--always-ask-reset", "--no-always-ask-stop-only-reset"])
-    )
-    assert off is not None and not off.after_stop_only_session
-
-
 def test_named_trigger_skills_owe_a_reset_only_after_those_skills() -> None:
     """3D Sweeping's always-ask resets after each sweep but not after gather (Josh,
     2026-11-23): a reset after gather would undo it before sweep5 can run. Naming the
@@ -836,3 +814,59 @@ def test_a_failed_failure_trigger_skill_forces_one_full_reset_next_step(
     assert request.value.destination == SAMPLED_START_RESET_DESTINATION
     assert request.value.cost == PRICE
     assert _rule(domain=domain).forced == {FAILED_SKILL: 1}
+
+
+@pytest.mark.parametrize("name", sorted(DOMAINS))
+def test_the_stop_only_session_reset_can_be_turned_off(*, name: str, world: _World) -> None:
+    """Rule 3 off (Josh, 14 Nov 2026, the Tossing v13h runs): a STOP-only session owes
+    no reset, so the wrapper asks once per parameterized attempt like a method without
+    it. The other two triggers are untouched."""
+    del world
+    domain = DOMAINS[name]()
+    domain.method.always_ask_reset = AlwaysAskReset(cost=PRICE, after_stop_only_session=False)
+    assert domain.method.stop_only_session_reset() is None
+    assert _rule(domain=domain).forced == {}
+
+
+def test_the_cli_keeps_the_stop_only_session_reset_on_unless_told_otherwise() -> None:
+    parser = argparse.ArgumentParser()
+    EesCli.add_arguments(parser=parser)
+    default = EesCli.always_ask_reset(args=parser.parse_args(["--always-ask-reset"]))
+    assert default is not None and default.after_stop_only_session
+    off = EesCli.always_ask_reset(
+        args=parser.parse_args(["--always-ask-reset", "--no-always-ask-stop-only-reset"])
+    )
+    assert off is not None and not off.after_stop_only_session
+
+
+def test_by_default_the_forced_reset_is_the_full_sampled_start_reset() -> None:
+    rule = AlwaysAskReset(cost=PRICE)
+    assert rule.skill == "reset_to_sampled_start"
+    assert rule.destination() == SAMPLED_START_RESET_DESTINATION
+
+
+@pytest.mark.parametrize("name", sorted(DOMAINS))
+def test_a_wrapper_naming_a_domain_reset_forces_that_reset_priced_by_its_name(
+    *, name: str, world: _World
+) -> None:
+    """Pouring cannot re-sample its scene mid-practice (Josh, 2026-11-20: "A: pour-back"),
+    so its always-ask arm forces the domain's own human reset instead: requested under
+    that reset's destination, not as a full reset, and charged under that name."""
+    domain = DOMAINS[name]()
+    domain.method.always_ask_reset = AlwaysAskReset(skill="human_bulk_pour_back")
+    domain.method.configure_practice_accounting(
+        accounting=PracticeAccounting(
+            costs=PracticeCosts(
+                human_skills={"human_bulk_pour_back": HumanCharge(cost=ChargeFunction(value=7.0))},
+                human_weight=3.0,
+            )
+        )
+    )
+    world.candidates = [domain.plain]
+    world.reachable = False
+    world.atoms = domain.plain.preconditions
+    with pytest.raises(HumanCubeBinResetRequested) as request:
+        _episode(domain=domain).step(state=domain.state)
+    assert not isinstance(request.value, HumanStartResetRequested)
+    assert request.value.destination == "human_bulk_pour_back"
+    assert request.value.cost == 21.0
