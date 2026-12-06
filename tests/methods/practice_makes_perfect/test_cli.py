@@ -920,3 +920,47 @@ def test_always_ask_reset_failure_skills_reach_the_wrapper(
     assert built.always_ask_reset.failure_trigger_skills == (
         None if expected is None else frozenset(expected)
     )
+
+
+@pytest.mark.parametrize(
+    ("argv", "estimator", "prior"),
+    [
+        ([], "running_mean", 1.0),
+        (
+            ["--pomdp-cost-estimator", "histogram", "--skill-cost-prior-steps", "0"],
+            "histogram",
+            0.0,
+        ),
+    ],
+)
+def test_the_cost_estimator_and_a_zero_cost_prior_reach_ours(
+    *, argv: list[str], estimator: str, prior: float, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Cost prior mean 0 and the histogram-filter cost estimate (Josh, 2 Dec) are flags;
+    their defaults keep every Table I run as it was."""
+    from types import SimpleNamespace
+
+    from hitl_pmp.environments.tossing3d.cli import Tossing3DCli
+    from hitl_pmp.environments.tossing3d.environment import Tossing3DEnvironment
+    from hitl_pmp.environments.tossing3d.skill_provider import Tossing3DSkillProvider
+
+    captured: dict[str, object] = {}
+    monkeypatch.setattr(
+        Tossing3DCli, "run_method", staticmethod(lambda **kwargs: captured.update(kwargs))
+    )
+    CostFixtures.dispatch(
+        argv=["--env", "tossing3d", "--method", "pomdp", *_weight(method="pomdp"), *argv]
+    )
+    env = Tossing3DEnvironment(scene_bg=False)
+    built = captured["method_factory"](  # type: ignore[operator]
+        SimpleNamespace(env=env, skill_provider=Tossing3DSkillProvider(env=env))
+    )
+    assert built.pomdp_cost_estimator == estimator
+    assert built.skill_cost_prior_steps == prior
+
+
+def test_dp_accepts_a_zero_cost_prior() -> None:
+    from hitl_pmp.methods.practice_makes_perfect.dp_method import DpMethod
+
+    field = DpMethod.model_fields["skill_cost_prior_steps"]
+    assert any(getattr(bound, "ge", None) == 0.0 for bound in field.metadata), field.metadata

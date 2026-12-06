@@ -55,6 +55,7 @@ from .types.belief_state import Tossing3DBeliefState
 from .types.competence_evidence import CompetenceEvidence
 from .types.determinized import DeterminizedVariant, DrawScope
 from .types.forced_start_reset import ForcedStartReset
+from .types.histogram_cost_belief import HistogramCostBelief
 from .types.particle_filter_belief import ParticleFilterBelief
 from .types.protocol import BeliefSpaceModel
 from .types.search_state import Tossing3DSearchState
@@ -158,7 +159,11 @@ class Tossing3DPomdpMethod(EesMethod):
     # steps: the planner is never told what a human skill truly costs (Josh,
     # 2026-10-23). Priced at the current robot step price, so it stays "one step's
     # cost" if that price changes.
-    skill_cost_prior_steps: float = Field(default=1, gt=0, allow_inf_nan=False)
+    skill_cost_prior_steps: float = Field(default=1, ge=0, allow_inf_nan=False)
+    # How a skill's charged costs become its price: their running mean, from the
+    # prior above until the first one, or the posterior mean of a flat-prior histogram
+    # filter (HistogramCostBelief), 0 until the first one. The two agree once observed.
+    pomdp_cost_estimator: Literal["running_mean", "histogram"] = "running_mean"
     # A fixed price per robot skill, in control steps, replacing the learned per-grounding
     # average and its prior (SkillStepCosts). Only the planner's price: the run is still
     # charged each execution's real steps.
@@ -193,6 +198,8 @@ class Tossing3DPomdpMethod(EesMethod):
     _human_execution_costs: dict[tuple[str, str | None], list[float]] = PrivateAttr(
         default_factory=dict
     )
+    # One histogram filter per priced key, fed incrementally from the lists above.
+    _cost_beliefs: dict[str, HistogramCostBelief] = PrivateAttr(default_factory=dict)
     _pending_reset: GroundSkill | None = PrivateAttr(default=None)
     # A full reset the always-ask wrapper forced, awaiting its completion.
     _pending_start_reset: bool = PrivateAttr(default=False)
@@ -268,7 +275,9 @@ class Tossing3DPomdpMethod(EesMethod):
             if self._human_reset(ground=ground, resets=resets) is not None:
                 key = self._human_reset_key(ground=ground)
                 observed = self._human_execution_costs.get(key, [])
-                estimates[str(ground)] = sum(observed) / len(observed) if observed else prior
+                estimates[str(ground)] = self._cost_estimate(
+                    key=str(ground), costs=observed, prior=prior
+                )
                 taken = self._human_execution_steps.get(key, [])
                 steps[str(ground)] = (
                     sum(taken) / len(taken) if taken else self.skill_cost_prior_steps
@@ -281,7 +290,9 @@ class Tossing3DPomdpMethod(EesMethod):
             )
             if self.pomdp_learn_skill_costs:
                 charged = self._robot_execution_costs.get(ground, [])
-                estimates[str(ground)] = sum(charged) / len(charged) if charged else prior
+                estimates[str(ground)] = self._cost_estimate(
+                    key=str(ground), costs=charged, prior=prior
+                )
                 steps[str(ground)] = (
                     sum(durations) / len(durations) if durations else self.skill_cost_prior_steps
                 )
@@ -291,6 +302,13 @@ class Tossing3DPomdpMethod(EesMethod):
                     missing.add(ground.skill.name)
                 estimates[str(ground)] = duration * price
                 steps[str(ground)] = duration
+            elif self.pomdp_cost_estimator == "histogram":
+                estimates[str(ground)] = self._cost_estimate(
+                    key=str(ground), costs=[steps * price for steps in durations], prior=prior
+                )
+                steps[str(ground)] = (
+                    sum(durations) / len(durations) if durations else self.skill_cost_prior_steps
+                )
             elif durations:
                 estimates[str(ground)] = sum(durations) / len(durations) * price
                 steps[str(ground)] = sum(durations) / len(durations)
@@ -307,6 +325,17 @@ class Tossing3DPomdpMethod(EesMethod):
             self._pomdp_model = self._pomdp_model.model_copy(
                 update={"stop_cost": price, "robot_step_price": price}
             )
+
+    def _cost_estimate(self, *, key: str, costs: list[float], prior: float) -> float:
+        if self.pomdp_cost_estimator == "running_mean":
+            return sum(costs) / len(costs) if costs else prior
+        belief = self._cost_beliefs.get(key)
+        if belief is None or belief.observations > len(costs):
+            belief = HistogramCostBelief.flat()
+        for cost in costs[belief.observations :]:
+            belief = belief.condition(observed_cost=cost)
+        self._cost_beliefs[key] = belief
+        return belief.price()
 
     @staticmethod
     def observed_durations(

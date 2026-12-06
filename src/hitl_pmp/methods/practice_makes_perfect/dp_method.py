@@ -81,7 +81,7 @@ class DpMethod(EesMethod):
     dp_max_skills: int = Field(default=8, ge=1)
     dp_max_allocations: int = Field(default=200_000, ge=1)
     dp_max_states: int = Field(default=4096, ge=1)
-    skill_cost_prior_steps: float = Field(default=1.0, gt=0.0, allow_inf_nan=False)
+    skill_cost_prior_steps: float = Field(default=1.0, ge=0.0, allow_inf_nan=False)
     # "author" (Josh, 2026-11-20) follows shivamvats/deliberate-practice @ 7c2b5d1 where
     # that code takes a decision, under the agreed fairness rules: the same budget, unit
     # and charges as "ours"; a re-solve after every target attempt; competence the
