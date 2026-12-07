@@ -244,7 +244,11 @@ Fast Downward is found by a sibling-directory convention that does not resolve f
 
 **CI's `test` job runs `pytest` twice** — `tests/environments/tossing3d` alone, then
 `--ignore` of it — because MuJoCo's OSMesa and torch's bundled triton each load their own
-LLVM and segfault when they share one. The workstation renders through EGL, which links no
+LLVM and segfault when they share one. The simulator job (`test / tossing3d`) also runs
+`pip uninstall -y triton` before its tests: torch runs there on the CPU without it, and
+simulator tests that also train a sampler (a Serving or SweepOffShelf3D reset, then a
+practice update) would otherwise abort a worker and hang the shard for 6 h, as on #950.
+The workstation renders through EGL, which links no
 LLVM, so **the local gate stays a single `pytest`**. kinder-baselines avoids the same
 collision the same way. Each CI test job runs `pytest -n auto --dist loadgroup`
 (pytest-xdist); workers draw only from their job's own paths, so the split still holds.

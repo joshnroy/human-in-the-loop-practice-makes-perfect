@@ -296,12 +296,6 @@ jobs:
             tests/test_*.py
         env:
           FD_EXEC_PATH: ${{ github.workspace }}/downward
-          # Nothing here renders, but some method tests build a MuJoCo scene (a Serving or
-          # SweepOffShelf3D hard reset) and also train a torch sampler. With GL disabled
-          # MuJoCo loads no OpenGL, so neither the missing OSMesa (glGetError on None) nor
-          # its LLVM clash with triton can bite; a test that renders fails loudly instead.
-          MUJOCO_GL: "disable"
-          PYOPENGL_PLATFORM: ""
       # The input to `python -m tests.ci_shard junit-*/*.xml`, which rebalances the shards.
       - name: Upload per-test durations
         if: ${{ !cancelled() }}
@@ -520,6 +514,9 @@ jobs:
           restore-keys: |
             pytest-${{ runner.os }}-tossing3d-${{ matrix.shard }}-
       - run: pip install -e ".[dev,tossing3d]" -e reference/kindergarden -e reference/kinder-baselines/kinder-models
+      # OSMesa and triton each load their own LLVM, and the job hangs when both are loaded.
+      - name: Remove triton (torch runs on the CPU here without it)
+        run: pip uninstall -y triton
       # On a miss, fill from this repo's checksummed mirrors of the lab2 scene (~22 MB,
       # every file lab2.xml loads) and of the four lab3 desk meshes the kitchen scene
       # builds its desk from (~8 MB packed), never KINDER's ~2 GB Google Drive download,
