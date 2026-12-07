@@ -66,3 +66,15 @@ def test_the_real_robot_tests_run_outside_the_osmesa_job() -> None:
     unit = CiJobs.pytest_command(job="test-unit")
     assert "--ignore=tests/environments/tossing3d/real" in tossing3d
     assert "tests/environments/tossing3d/real" in unit.split()
+
+
+def test_the_osmesa_job_removes_triton_before_its_tests() -> None:
+    """Simulator tests that also train a torch sampler (a Serving or SweepOffShelf3D reset
+    before a practice update) run in the OSMesa job, so triton must be gone there: its
+    LLVM and OSMesa's abort a worker that loads both, and the shard then hangs."""
+    steps = yaml.safe_load(CI_WORKFLOW.read_text())["jobs"]["test-tossing3d"]["steps"]
+    runs = [step.get("run", "") for step in steps]
+    removal = next(i for i, run in enumerate(runs) if "pip uninstall -y triton" in run)
+    install = next(i for i, run in enumerate(runs) if run.startswith("pip install -e"))
+    first_pytest = next(i for i, run in enumerate(runs) if "pytest" in run)
+    assert install < removal < first_pytest

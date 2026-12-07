@@ -1,6 +1,6 @@
 import argparse
 import sys
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, get_args
 
@@ -15,6 +15,7 @@ from hitl_pmp.methods.belief_space.practice_domain import (
 from hitl_pmp.methods.belief_space.rack_serving_domain import (
     RACK_SERVING_DOMAIN,
 )
+from hitl_pmp.methods.belief_space.rewarded_routes_domain import RewardedRoutesPracticeDomain
 from hitl_pmp.methods.belief_space.skill_plans_domain import SkillPlansPracticeDomain
 from hitl_pmp.methods.belief_space.tossing3d_method import Tossing3DPomdpMethod
 from hitl_pmp.methods.belief_space.types.competence_evidence import CompetenceEvidence
@@ -120,7 +121,98 @@ class EesCli:
         )
 
     @staticmethod
+    def known_curves(*, args: argparse.Namespace) -> dict[str, tuple[float, float]]:
+        """--known-competence-start/-rate as one curve per skill named by both. A start
+        needs a rate; a rate alone is `known_rates`."""
+        starts = getattr(args, "known_competence_start", None) or {}
+        rates = getattr(args, "known_competence_rate", None) or {}
+        if unpaired := sorted(set(starts) - set(rates)):
+            raise ValueError(f"--known-competence-start without a rate for {unpaired}")
+        return {name: (starts[name], rates[name]) for name in starts}
+
+    @staticmethod
+    def skill_priors(*, args: argparse.Namespace) -> dict[str, tuple[float, float, float, float]]:
+        """--skill-prior SKILL=C_MEAN,C_STRENGTH,RATE_MEAN,RATE_SD, one per skill."""
+        out: dict[str, tuple[float, float, float, float]] = {}
+        for spec in getattr(args, "skill_prior", None) or []:
+            name, _, raw = spec.partition("=")
+            values = tuple(float(v) for v in raw.split(","))
+            if not name or len(values) != 4 or name in out:
+                raise ValueError(
+                    "--skill-prior expects SKILL=c_mean,c_strength,rate_mean,rate_sd "
+                    f"once per skill, got {spec!r}"
+                )
+            c_mean, c_strength, rate_mean, rate_sd = values
+            if not (0 < c_mean < 1 and c_strength > 0 and rate_mean >= 0 and rate_sd >= 0):
+                raise ValueError(
+                    f"--skill-prior {spec!r}: need 0<c_mean<1, c_strength>0, rates >= 0"
+                )
+            out[name] = (c_mean, c_strength, rate_mean, rate_sd)
+        return out
+
+    @staticmethod
+    def deploy_curve_priors(
+        *, args: argparse.Namespace
+    ) -> dict[str, tuple[float, float, float, float]]:
+        """The --skill-prior of every skill, when --deploy-current-competence is set."""
+        if not getattr(args, "deploy_current_competence", False):
+            return {}
+        priors = EesCli.skill_priors(args=args)
+        if not priors:
+            raise ValueError("--deploy-current-competence needs --skill-prior for its skills")
+        return priors
+
+    @staticmethod
+    def known_rates(*, args: argparse.Namespace) -> dict[str, float]:
+        """Skills given --known-competence-rate alone: the learning rate is known, the
+        competence is still estimated from outcomes."""
+        starts = getattr(args, "known_competence_start", None) or {}
+        rates = getattr(args, "known_competence_rate", None) or {}
+        return {name: rate for name, rate in rates.items() if name not in starts}
+
+    @staticmethod
     def add_arguments(*, parser: argparse.ArgumentParser) -> None:
+        for flag, text in (
+            ("--known-competence-start", "SKILL=S: perfect information, competence untrained"),
+            ("--known-competence-rate", "SKILL=R: perfect information, gain per practice try"),
+        ):
+            parser.add_argument(
+                flag,
+                action=DpCli.SkillValues,
+                default={},
+                metavar="SKILL=VALUE",
+                help=f"{text}. DP and the belief-space method then estimate nothing for "
+                "that skill: competence after n tries is min(1, S + R * n), in planning "
+                "and deployment. EES ignores it.",
+            )
+        parser.add_argument(
+            "--skill-prior",
+            action="append",
+            default=None,
+            metavar="SKILL=C_MEAN,C_STRENGTH,RATE_MEAN,RATE_SD",
+            help="One skill's prior, given identically to DP and the belief-space method: "
+            "Beta(C_MEAN*C_STRENGTH, (1-C_MEAN)*C_STRENGTH) on its competence and a normal "
+            "(RATE_MEAN, RATE_SD) truncated at 0 on its learning rate. DP holds no spread on "
+            "the rate, so it takes RATE_MEAN as its starting Delta. Repeatable.",
+        )
+        parser.add_argument(
+            "--deploy-current-competence",
+            action="store_true",
+            help="Deploy on each skill's current competence with learning included: the "
+            "posterior mean of start + rate * tries under its --skill-prior, conditioned on "
+            "each practice outcome at the try it happened (deployment.CurrentCompetence), "
+            "instead of the recent-rounds average. Same estimator for DP and the "
+            "belief-space method.",
+        )
+        parser.add_argument(
+            "--practice-try-skills",
+            nargs="+",
+            default=None,
+            metavar="SKILL",
+            help="The skills whose completed execution counts as one practice try under "
+            "--practice-episode-budget, for the practice loop and the belief-space "
+            "planner alike. Default: every skill with learnable parameters.",
+        )
         parser.add_argument(
             "--record-ees-decisions",
             action="store_true",
@@ -418,6 +510,10 @@ class EesCli:
             planning_timeout=args.planning_timeout,
             competence_window_size=args.competence_window_size,
             competence_recency_size=args.competence_recency_size,
+            practice_try_skills=(
+                frozenset(args.practice_try_skills) if args.practice_try_skills else None
+            ),
+            deploy_curve_priors=EesCli.deploy_curve_priors(args=args),
             always_ask_reset=EesCli.always_ask_reset(args=args),
             prior_alpha=prior[0],
             prior_beta=prior[1],
@@ -448,7 +544,61 @@ class Tossing3DPomdpCli(EesCli):
         # The kitchen is Tossing3D re-flavoured: the same skills, so the same domain.
         "KitchenRecyclingCli": TOSSING3D_DOMAIN,
         "RackServingCli": RACK_SERVING_DOMAIN,
+        # Built from the provider: the routes and their rewards are the domain's flags.
+        "TwoRoutesCli": lambda provider: RewardedRoutesPracticeDomain.from_provider(
+            provider=provider
+        ),
     }
+
+    @staticmethod
+    def with_prior_means(*, domain: PracticeDomain, means: Mapping[str, float]) -> PracticeDomain:
+        """The domain with each named skill starting from the Beta of mean m whose
+        smaller parameter is 1 -- Beta(1, (1 - m) / m) below a half, Beta(m / (1 - m), 1)
+        above -- the family the domains' own Beta(1, 3) is in (m = 0.25); every other
+        skill keeps the shared prior. A name the domain holds no belief for is an error."""
+        if not means:
+            return domain
+        known = {name for name, _ in domain.belief_sources}
+        unknown = sorted(set(means) - known)
+        if unknown:
+            raise ValueError(f"no belief for {unknown}; the domain infers {sorted(known)}")
+        if any(not 0 < mean < 1 for mean in means.values()):
+            raise ValueError("a competence prior mean must lie strictly between 0 and 1")
+        return domain.model_copy(
+            update={
+                "competence_prior_overrides": tuple(
+                    (name, max(1.0, mean / (1 - mean)), max(1.0, (1 - mean) / mean))
+                    for name, mean in means.items()
+                )
+            }
+        )
+
+    @staticmethod
+    def with_known_curves(
+        *,
+        domain: PracticeDomain,
+        curves: Mapping[str, tuple[float, float]],
+        rates: Mapping[str, float] | None = None,
+        priors: Mapping[str, tuple[float, float, float, float]] | None = None,
+    ) -> PracticeDomain:
+        """The domain with each named skill's learning curve known (perfect information),
+        and each skill named by `rates` alone with its learning rate known; the domain
+        itself when neither names a skill."""
+        if curves:
+            domain = domain.model_copy(
+                update={
+                    "known_competence_curves": tuple(
+                        (name, start, rate) for name, (start, rate) in curves.items()
+                    )
+                }
+            )
+        if rates:
+            domain = domain.model_copy(update={"known_learning_rates": tuple(rates.items())})
+        if priors:
+            domain = domain.model_copy(
+                update={"skill_priors": tuple((n, *v) for n, v in priors.items())}
+            )
+        return domain
 
     @staticmethod
     def with_competence_prior(
@@ -537,6 +687,14 @@ class Tossing3DPomdpCli(EesCli):
             "empirical frequencies; 'all' (the default) enumerates every outcome.",
         )
         parser.add_argument(
+            "--pomdp-value-bound-heuristic",
+            action=argparse.BooleanOptionalAction,
+            default=False,
+            help="Order the determinized search's open list by g minus an optimistic bound "
+            "on the deployment value the practice left could still add (the domain's "
+            "optimistic_policy_value); g alone still selects the plan.",
+        )
+        parser.add_argument(
             "--pomdp-log-full-search-tree",
             action=argparse.BooleanOptionalAction,
             default=Tossing3DPomdpMethod.model_fields["pomdp_log_full_search_tree"].default,
@@ -607,6 +765,49 @@ class Tossing3DPomdpCli(EesCli):
             "coefficient. Omit to use hard-budget G with B=20 instead.",
         )
         parser.add_argument(
+            "--pomdp-competence-prior-for",
+            action=DpCli.SkillValues,
+            default={},
+            metavar="SKILL=MEAN",
+            help="One skill's own starting competence belief: the Beta of this mean whose "
+            "smaller parameter is 1, e.g. 0.9 is Beta(9, 1) and 0.25 is Beta(1, 3) "
+            "(repeatable, one per skill); skills not named keep the shared prior.",
+        )
+        parser.add_argument(
+            "--pomdp-plan-beyond-session",
+            action=argparse.BooleanOptionalAction,
+            default=False,
+            help="determinized_astar only: a plan may run past the end of the practice "
+            "session. It is bounded by the practice budget that is left (steps, and "
+            "tries under --practice-episode-budget) and by --pomdp-max-search-iterations "
+            "instead of by the session's remaining actions. The search models no "
+            "learning update at the session boundary: an approximation.",
+        )
+        parser.add_argument(
+            "--pomdp-plan-within-step-budget",
+            action=argparse.BooleanOptionalAction,
+            default=True,
+            help="determinized_astar only: a plan may spend only the practice steps that "
+            "are left, and an action whose forecast steps overshoot them is not taken "
+            "(default). --no-pomdp-plan-within-step-budget tells the planner nothing "
+            "about the steps left, as the Table I trees before 41ef31e6b did.",
+        )
+        parser.add_argument(
+            "--pomdp-learn-skill-costs",
+            action="store_true",
+            help="Price each robot skill, like the human's, at the mean cost its "
+            "executions were charged (the --skill-cost-prior-steps prior until it has "
+            "run), instead of its steps times the current robot step price.",
+        )
+        parser.add_argument(
+            "--pomdp-known-skill-cost",
+            action="append",
+            default=[],
+            metavar="NAME=COST",
+            help="Tell ours a skill's cost per execution (a human skill's too) instead of "
+            "learning it. Repeatable.",
+        )
+        parser.add_argument(
             "--pomdp-skill-step-costs",
             type=Path,
             default=None,
@@ -645,6 +846,11 @@ class Tossing3DPomdpCli(EesCli):
                 "determinized_astar is bounded by --pomdp-max-search-iterations and the "
                 "session's remaining actions, never a search depth"
             )
+        if args.pomdp_plan_beyond_session and args.pomdp_solver != "determinized_astar":
+            raise ValueError(
+                "--pomdp-plan-beyond-session is a determinized_astar flag: expectimax is "
+                "bounded by its search depth"
+            )
         domain = Tossing3DPomdpCli.DOMAINS.get(env_cli.__name__)
         if env_cli.__name__ in {"FrozenPourCli", "KitchenCli"}:
             kitchen = env_cli.__name__ == "KitchenCli"
@@ -682,7 +888,7 @@ class Tossing3DPomdpCli(EesCli):
         if domain is None:
             raise ValueError(
                 "--method pomdp supports tossing3d, sweepoffshelf3d, pouring3d, "
-                "pouring3d_kitchen, kitchen_recycling3d and racktoserving3d"
+                "pouring3d_kitchen, kitchen_recycling3d, racktoserving3d and tworoutes"
             )
         competence_prior = EesCli.competence_prior(args=args)
         if args.pomdp_solver == "expectimax" and args.pomdp_search_depth is None:
@@ -711,6 +917,10 @@ class Tossing3DPomdpCli(EesCli):
                 skill_provider=ctx.skill_provider,
                 seed=args.seed,
                 draw_recorder=draw_recorder,
+                practice_try_skills=(
+                    frozenset(args.practice_try_skills) if args.practice_try_skills else None
+                ),
+                deploy_curve_priors=EesCli.deploy_curve_priors(args=args),
                 exploration_epsilon=args.exploration_epsilon,
                 sampler_max_train_iters=args.sampler_max_train_iters,
                 goal_pursuit_horizon=args.goal_pursuit_horizon,
@@ -735,8 +945,11 @@ class Tossing3DPomdpCli(EesCli):
                 pomdp_search_depth=args.pomdp_search_depth,
                 pomdp_solver=args.pomdp_solver,
                 pomdp_max_search_iterations=args.pomdp_max_search_iterations,
+                pomdp_plan_beyond_session=args.pomdp_plan_beyond_session,
+                pomdp_plan_within_step_budget=args.pomdp_plan_within_step_budget,
                 pomdp_observation_probability_weight=args.pomdp_observation_probability_weight,
                 pomdp_log_full_search_tree=args.pomdp_log_full_search_tree,
+                pomdp_value_bound_heuristic=args.pomdp_value_bound_heuristic,
                 pomdp_draw_scope=args.pomdp_draw_scope,
                 pomdp_determinized_variant=args.pomdp_determinized_variant,
                 pomdp_num_rollouts=args.pomdp_num_rollouts,
@@ -754,16 +967,31 @@ class Tossing3DPomdpCli(EesCli):
                 pomdp_learning_time_scale=args.pomdp_learning_time_scale,
                 pomdp_linear_cost_lambda=args.pomdp_linear_cost_lambda,
                 pomdp_skill_step_costs=skill_step_costs,
+                pomdp_learn_skill_costs=args.pomdp_learn_skill_costs,
+                pomdp_known_skill_costs=tuple(
+                    (name, float(cost))
+                    for name, cost in (item.split("=", 1) for item in args.pomdp_known_skill_cost)
+                ),
                 **(
                     {}
                     if args.skill_cost_prior_steps is None
                     else {"skill_cost_prior_steps": args.skill_cost_prior_steps}
                 ),
-                pomdp_domain=Tossing3DPomdpCli.with_competence_prior(
-                    domain=(
-                        domain if isinstance(domain, PracticeDomain) else domain(ctx.skill_provider)
+                pomdp_domain=Tossing3DPomdpCli.with_known_curves(
+                    curves=EesCli.known_curves(args=args),
+                    rates=EesCli.known_rates(args=args),
+                    priors=EesCli.skill_priors(args=args),
+                    domain=Tossing3DPomdpCli.with_prior_means(
+                        means=args.pomdp_competence_prior_for,
+                        domain=Tossing3DPomdpCli.with_competence_prior(
+                            domain=(
+                                domain
+                                if isinstance(domain, PracticeDomain)
+                                else domain(ctx.skill_provider)
+                            ),
+                            prior=competence_prior,
+                        ),
                     ),
-                    prior=competence_prior,
                 ),
                 decision_log=(
                     args.output_dir
@@ -970,6 +1198,11 @@ class DpCli(EesCli):
                 dp_solver_time_limit=args.dp_solver_time_limit,
                 dp_prior_calibration=args.dp_prior_calibration,
                 dp_initial_competence=args.dp_initial_competence,
+                dp_known_competence_curves=EesCli.known_curves(args=args),
+                dp_known_learning_rates=EesCli.known_rates(args=args),
+                dp_skill_priors={
+                    n: (c, k, r) for n, (c, k, r, _) in EesCli.skill_priors(args=args).items()
+                },
                 dp_initial_learning_rate_for=args.dp_initial_learning_rate_for,
                 dp_solver_log=(
                     args.output_dir / "dp_allocations.jsonl" if args.output_dir else None

@@ -2,6 +2,9 @@
 
 from typing import ClassVar, Literal
 
+import numpy as np
+from scipy.stats import beta as beta_distribution
+
 from hitl_pmp.core.method.types import GroundSkill, Skill
 from hitl_pmp.methods.belief_space.types.belief_state import (
     ConcreteSkillBelief,
@@ -13,13 +16,20 @@ from hitl_pmp.methods.belief_space.types.particle_filter_belief import (
     create_broad_particle_prior,
 )
 from hitl_pmp.methods.belief_space.types.practice_example_source import PracticeExampleSource
-from hitl_pmp.methods.belief_space.types.skill_belief import SkillBelief
+from hitl_pmp.methods.belief_space.types.skill_belief import (
+    SkillBelief,
+    SkillHypothesis,
+    WeightedHypothesis,
+)
 from hitl_pmp.methods.belief_space.types.weighted_hypothesis_belief import WeightedHypothesisBelief
 
 from .belief_digest import BeliefDigest
 from .bounded_memo import BoundedMemo
 from .competence_inference import BayesianSkillBelief, InferenceConfig, create_bayesian_prior
 from .practice_domain import TOSSING3D_DOMAIN, PracticeDomain
+
+KNOWN_RATE_GRID = 101
+SKILL_PRIOR_RATE_GRID = 21
 
 
 class SearchForecastCache:
@@ -92,9 +102,14 @@ class SkillBeliefModel:
         skill: Skill | None = None,
         example_source: PracticeExampleSource | None = None,
         belief_name: str | None = None,
+        advances_every_try: bool = False,
     ) -> None:
         self.skill = skill
         self.example_source = example_source
+        # `PracticeDomain.competence_advances_every_try`: before an outcome is weighed,
+        # the tries already made are applied, so each hypothesis is judged at the
+        # competence it has now, not the one it had when the cycle began.
+        self.advances_every_try = advances_every_try
         # The belief this skill updates, when it shares one under another name.
         self.belief_name = belief_name or (None if skill is None else skill.name)
 
@@ -121,6 +136,12 @@ class SkillBeliefModel:
             condition_competence = not was_random_exploration
         skill_beliefs = dict(state.skill_beliefs)
         belief = skill_beliefs[skill_name]
+        pending_examples = dict(state.pending_examples)
+        if self.advances_every_try and pending_examples.get(skill_name, 0):
+            belief = refit_skill_belief(
+                belief=belief, training_examples=pending_examples[skill_name]
+            )
+            pending_examples[skill_name] = 0
         if observed_cost is not None and isinstance(
             belief, (ParticleFilterBelief, BayesianSkillBelief)
         ):
@@ -132,7 +153,6 @@ class SkillBeliefModel:
         elif condition_competence:
             belief = condition_skill_belief(belief=belief, success=success)
         skill_beliefs[skill_name] = belief
-        pending_examples = dict(state.pending_examples)
         if self.example_source == PracticeExampleSource.OUTCOME:
             # The notebook's m: every attempt is a data point, success or failure.
             pending_examples[skill_name] = pending_examples.get(skill_name, 0) + 1
@@ -172,6 +192,7 @@ def skill_belief_model(
         skill=ground_skill.skill,
         example_source=domain.example_source(belief_name=belief_name),
         belief_name=belief_name,
+        advances_every_try=domain.competence_advances_every_try,
     )
 
 
@@ -229,8 +250,83 @@ def make_default_tossing3d_belief(
     seed_offsets = {
         name: index for index, name in enumerate(dict.fromkeys((*domain.prior_seed_order, *names)))
     }
+    overrides = {name: (alpha, beta) for name, alpha, beta in domain.competence_prior_overrides}
+    known_curves = {name: (start, rate) for name, start, rate in domain.known_competence_curves}
+    known_rates = dict(domain.known_learning_rates)
+    skill_priors = {name: rest for name, *rest in domain.skill_priors}
+    if unknown := sorted((set(known_curves) | set(known_rates) | set(skill_priors)) - set(names)):
+        raise ValueError(f"no belief for {unknown}; the domain infers {sorted(set(names))}")
     for name in dict.fromkeys(names):
         index = seed_offsets[name]
+        config = inference_config or InferenceConfig()
+        if name in overrides:
+            config = config.model_copy(
+                update={
+                    "initial_competence_alpha": overrides[name][0],
+                    "initial_competence_beta": overrides[name][1],
+                }
+            )
+        if name in known_curves:
+            start, rate = known_curves[name]
+            beliefs[name] = WeightedHypothesisBelief.of(
+                hypotheses=(
+                    WeightedHypothesis(
+                        hypothesis=SkillHypothesis(competence=start, learning_rate=rate),
+                        probability=1.0,
+                    ),
+                )
+            )
+            continue
+        if name in skill_priors:
+            c_mean, c_strength, r_mean, r_sd = skill_priors[name]
+            grid = (np.arange(KNOWN_RATE_GRID) + 0.5) / KNOWN_RATE_GRID
+            c_w = beta_distribution.pdf(grid, c_mean * c_strength, (1 - c_mean) * c_strength)
+            rates = (
+                np.array([r_mean])
+                if r_sd <= 0
+                else np.linspace(0.0, r_mean + 4 * r_sd, SKILL_PRIOR_RATE_GRID)
+            )
+            r_w = np.ones(1) if r_sd <= 0 else np.exp(-0.5 * ((rates - r_mean) / r_sd) ** 2)
+            weights = np.outer(c_w, r_w)
+            weights = weights / weights.sum()
+            kept = [
+                (float(c), float(min(1.0, r)), float(weights[i, j]))
+                for i, c in enumerate(grid)
+                for j, r in enumerate(rates)
+                if weights[i, j] > 1e-9
+            ]
+            total = sum(w for _, _, w in kept)
+            beliefs[name] = WeightedHypothesisBelief.of(
+                hypotheses=tuple(
+                    WeightedHypothesis(
+                        hypothesis=SkillHypothesis(competence=c, learning_rate=r),
+                        probability=w / total,
+                    )
+                    for c, r, w in kept
+                )
+            )
+            continue
+        if name in known_rates:
+            # The rate is known; competence is inferred, from the skill's Beta prior on
+            # a grid, every hypothesis carrying that one rate.
+            grid = (np.arange(KNOWN_RATE_GRID) + 0.5) / KNOWN_RATE_GRID
+            weights = beta_distribution.pdf(
+                grid, config.initial_competence_alpha, config.initial_competence_beta
+            )
+            weights = weights / weights.sum()
+            beliefs[name] = WeightedHypothesisBelief.of(
+                hypotheses=tuple(
+                    WeightedHypothesis(
+                        hypothesis=SkillHypothesis(
+                            competence=float(c), learning_rate=known_rates[name]
+                        ),
+                        probability=float(w),
+                    )
+                    for c, w in zip(grid, weights, strict=True)
+                    if w > 0
+                )
+            )
+            continue
         beliefs[name] = (
             create_broad_particle_prior(num_particles=num_particles, seed=seed + index)
             if model is None
@@ -239,7 +335,7 @@ def make_default_tossing3d_belief(
                 engine=engine,
                 seed=seed + index,
                 num_particles=num_particles,
-                config=inference_config or InferenceConfig(),
+                config=config,
             )
         )
     return Tossing3DBeliefState(

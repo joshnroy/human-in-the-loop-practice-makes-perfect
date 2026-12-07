@@ -288,6 +288,7 @@ jobs:
             tests/results_writer \
             tests/environments/ballring \
             tests/environments/lightswitch \
+            tests/environments/tworoutes \
             tests/environments/tossing3d/real \
             tests/methods \
             tests/humans \
@@ -513,6 +514,9 @@ jobs:
           restore-keys: |
             pytest-${{ runner.os }}-tossing3d-${{ matrix.shard }}-
       - run: pip install -e ".[dev,tossing3d]" -e reference/kindergarden -e reference/kinder-baselines/kinder-models
+      # OSMesa and triton each load their own LLVM, and the job hangs when both are loaded.
+      - name: Remove triton (torch runs on the CPU here without it)
+        run: pip uninstall -y triton
       # On a miss, fill from this repo's checksummed mirrors of the lab2 scene (~22 MB,
       # every file lab2.xml loads) and of the four lab3 desk meshes the kitchen scene
       # builds its desk from (~8 MB packed), never KINDER's ~2 GB Google Drive download,

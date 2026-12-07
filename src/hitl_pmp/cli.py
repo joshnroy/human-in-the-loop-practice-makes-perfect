@@ -43,6 +43,8 @@ from hitl_pmp.environments.tossing3d.step_protocol import Tossing3DStepProtocol
 from hitl_pmp.environments.tossingroom.cli import (
     TossingRoomCli,
 )
+from hitl_pmp.environments.tworoutes.cli import TwoRoutesCli
+from hitl_pmp.environments.tworoutes.step_protocol import TwoRoutesStepProtocol
 from hitl_pmp.launch_gate import LaunchGate
 from hitl_pmp.methods.oracle.cli import SkillOracleCli
 from hitl_pmp.methods.practice_makes_perfect.cli import (
@@ -80,6 +82,8 @@ ENVIRONMENTS: dict[str, type[EnvironmentCli]] = {
     # (`tossingroom`, `tossingroomsplit`, `tossingroomsplitidentity`) are retired; their
     # published results stay in docs/experiment-logs/ behind staleness notes.
     "tossingroom": TossingRoomCli,
+    # A toy with no physics: two routes to one goal, one of which needs a human reset.
+    "tworoutes": TwoRoutesCli,
 }
 
 
@@ -92,6 +96,7 @@ STEP_PROTOCOL_ENVIRONMENTS: dict[str, type[StepProtocolEnvironment]] = {
     "sweepoffshelf3d": SweepOffShelf3DStepProtocol,
     "tossing3d": Tossing3DStepProtocol,
     "tossing3d_real": Tossing3DRealStepProtocol,
+    "tworoutes": TwoRoutesStepProtocol,
 }
 
 
@@ -138,6 +143,37 @@ class Cli:
             "--practice-step-budget",
             type=lambda value: Cli.parse_positive_int(value=value),
             default=None,
+        )
+        parser.add_argument(
+            "--practice-episode-budget",
+            type=lambda value: Cli.parse_positive_int(value=value),
+            default=None,
+            metavar="N",
+            help="Step protocol: end practice once N practice tries have completed, a try "
+            "being one execution of a skill with learnable parameters that ran to its "
+            "end (failed and refused tries included; setup skills, STOPs, human resets "
+            "and a try the step budget cut are not tries). Practice ends right after the "
+            "N-th try is observed and learned from. Requires --practice-step-budget, "
+            "which stays in force as the backstop: a run it ends first says so in "
+            "status.json (practice_endpoint, practice_episode_budget_reached).",
+        )
+        parser.add_argument(
+            "--observe-session-end",
+            action=argparse.BooleanOptionalAction,
+            default=None,
+            help="Step protocol: score a session's last try against the state it left "
+            "before the end-of-session refit. Default: on, except kitchen_recycling3d and "
+            "pouring3d_kitchen, whose Table I trees never did.",
+        )
+        parser.add_argument(
+            "--measurement-interval-episodes",
+            type=lambda value: Cli.parse_positive_int(value=value),
+            default=None,
+            metavar="K",
+            help="With --practice-episode-budget: also measure the policy right after "
+            "every K-th completed try (beside --measurement-interval-steps' thresholds), "
+            "as it stands inside the session. The last try is covered by the final "
+            "measurement.",
         )
         parser.add_argument(
             "--evaluate-only",
@@ -510,6 +546,13 @@ class Cli:
         if args.evaluate_only and args.resume is not None:
             parser.error("--evaluate-only measures a fresh run's policy; it cannot --resume")
         step_protocol = args.practice_step_budget is not None or args.evaluate_only
+        if args.practice_episode_budget is not None and args.practice_step_budget is None:
+            parser.error(
+                "--practice-episode-budget needs --practice-step-budget as its backstop: "
+                "a method can spend a whole run on skills that are not episodes"
+            )
+        if args.measurement_interval_episodes is not None and args.practice_episode_budget is None:
+            parser.error("--measurement-interval-episodes requires --practice-episode-budget")
         if args.preset is not None and not step_protocol:
             # A preset prices practice with its cost file, which only the step protocol
             # reads: in cycle mode the run would silently not be the preset's arm.

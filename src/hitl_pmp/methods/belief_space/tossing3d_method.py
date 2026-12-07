@@ -50,7 +50,7 @@ from .tossing3d_observation_model import (
     mean_learning_rate,
     refit_belief_state,
 )
-from .tossing3d_transition_model import make_tossing3d_search_state
+from .tossing3d_transition_model import GroundSkillText, make_tossing3d_search_state
 from .types.belief_state import Tossing3DBeliefState
 from .types.competence_evidence import CompetenceEvidence
 from .types.determinized import DeterminizedVariant, DrawScope
@@ -76,6 +76,7 @@ def make_belief_space_planner(
     seed: int,
     observation_probability_weight: float,
     log_full_search_tree: bool = False,
+    value_bound_heuristic: bool = False,
     draw_scope: DrawScope = "node",
     variant: DeterminizedVariant = "algorithm3",
     num_rollouts: int | None = None,
@@ -95,6 +96,7 @@ def make_belief_space_planner(
         seed=seed,
         observation_probability_weight=observation_probability_weight,
         log_full_search_tree=log_full_search_tree,
+        value_bound_heuristic=value_bound_heuristic,
         draw_scope=draw_scope,
         variant=variant,
         num_rollouts=num_rollouts,
@@ -109,8 +111,21 @@ class Tossing3DPomdpMethod(EesMethod):
     # None: the practice domain's `default_search_depth` (3 Tossing3D, 7 the shelf).
     pomdp_search_depth: int | None = Field(default=None, ge=0)
     pomdp_log_full_search_tree: bool = False
+    pomdp_value_bound_heuristic: bool = False
     pomdp_solver: Literal["expectimax", "determinized_astar"] = "expectimax"
     pomdp_max_search_iterations: int = Field(default=100, ge=1)
+    # determinized_astar only. A plan may run past the end of the practice session: it
+    # is bounded by the practice budget that is left (steps, tries) and by
+    # `pomdp_max_search_iterations`, not by the session's remaining actions. The search
+    # models no session boundary, so a plan that crosses one is valued as if the
+    # learning update at the boundary did not happen until the plan's end (J forecasts
+    # one refit, from the plan's last belief), and its cost keeps accumulating where
+    # the real session cost restarts at zero: exact under the linear cost objective,
+    # which is additive, and not under the hard cost budget.
+    pomdp_plan_beyond_session: bool = False
+    # Off, the planner is never told the practice steps that are left, as before
+    # 41ef31e6b: the Table I trees for Tossing and most of Pouring planned that way.
+    pomdp_plan_within_step_budget: bool = True
     pomdp_observation_probability_weight: float = Field(default=0.1, ge=0.0, allow_inf_nan=False)
     pomdp_draw_scope: DrawScope = "node"
     pomdp_determinized_variant: DeterminizedVariant = "algorithm3"
@@ -144,6 +159,14 @@ class Tossing3DPomdpMethod(EesMethod):
     # average and its prior (SkillStepCosts). Only the planner's price: the run is still
     # charged each execution's real steps.
     pomdp_skill_step_costs: dict[str, float] | None = None
+    # Price every robot skill like the human's: the mean cost its executions were
+    # actually charged, from the same prior until it has run -- for a domain whose
+    # robot charge depends on the state, where steps times one price would charge every
+    # skill alike (Two Routes' robot reset). Off: steps times the current step price.
+    pomdp_learn_skill_costs: bool = False
+    # Skill name -> its cost per execution, told rather than learned (a human skill's
+    # too): the known-curves arm is given costs as well as competences.
+    pomdp_known_skill_costs: tuple[tuple[str, float], ...] = ()
     goal_pursuit_horizon: int | None = 0
     # A `.jsonl.zst` path is written one zstd frame per record (see JsonlLog.append).
     decision_log: Path | None = None
@@ -157,6 +180,7 @@ class Tossing3DPomdpMethod(EesMethod):
     _practice_values: dict[str, float] = PrivateAttr(default_factory=dict)
     _belief_history: dict[str, list[BayesianSkillBelief]] = PrivateAttr(default_factory=dict)
     _execution_durations: dict[GroundSkill, list[int]] = PrivateAttr(default_factory=dict)
+    _robot_execution_costs: dict[GroundSkill, list[float]] = PrivateAttr(default_factory=dict)
     # Observed charged cost of each human reset, by (skill, destination): the key it is
     # dispatched and charged by. A human charge is not steps times a step price, so its
     # cost itself is the observation.
@@ -168,6 +192,14 @@ class Tossing3DPomdpMethod(EesMethod):
     _pending_start_reset: bool = PrivateAttr(default=False)
     _pending_reset_before_atoms: frozenset[GroundAtom] = PrivateAttr(default=frozenset())
     _remaining_practice_actions: int | None = PrivateAttr(default=None)
+    # The practice steps left in the whole run, and what one action is forecast to
+    # take of them: the step count its planning price is made from.
+    _remaining_practice_steps: int | None = PrivateAttr(default=None)
+    _remaining_practice_episodes: int | None = PrivateAttr(default=None)
+    _expected_execution_steps: dict[str, float] = PrivateAttr(default_factory=dict)
+    _human_execution_steps: dict[tuple[str, str | None], list[int]] = PrivateAttr(
+        default_factory=dict
+    )
     _pending_consultation: tuple[str, SamplerConsultation] | None = PrivateAttr(default=None)
 
     def configure_practice_accounting(self, *, accounting: PracticeAccounting) -> None:
@@ -216,22 +248,46 @@ class Tossing3DPomdpMethod(EesMethod):
         fixed = self.pomdp_skill_step_costs
         resets = self._human_resets()
         estimates = {}
+        steps: dict[str, float] = {}
         missing = set()
+        known = dict(self.pomdp_known_skill_costs)
         for ground in self._pomdp_model.ground_skills:
+            if ground.skill.name in known:
+                estimates[str(ground)] = known[ground.skill.name]
+                taken = self._execution_durations.get(ground, [])
+                steps[str(ground)] = (
+                    sum(taken) / len(taken) if taken else self.skill_cost_prior_steps
+                )
+                continue
             if self._human_reset(ground=ground, resets=resets) is not None:
-                observed = self._human_execution_costs.get(self._human_reset_key(ground=ground), [])
+                key = self._human_reset_key(ground=ground)
+                observed = self._human_execution_costs.get(key, [])
                 estimates[str(ground)] = sum(observed) / len(observed) if observed else prior
+                taken = self._human_execution_steps.get(key, [])
+                steps[str(ground)] = (
+                    sum(taken) / len(taken) if taken else self.skill_cost_prior_steps
+                )
                 continue
             durations = self._execution_durations.get(ground, [])
-            if fixed is not None:
+            if self.pomdp_learn_skill_costs:
+                charged = self._robot_execution_costs.get(ground, [])
+                estimates[str(ground)] = sum(charged) / len(charged) if charged else prior
+                steps[str(ground)] = (
+                    sum(durations) / len(durations) if durations else self.skill_cost_prior_steps
+                )
+            elif fixed is not None:
                 duration = fixed.get(ground.skill.name, math.nan)
                 if math.isnan(duration):
                     missing.add(ground.skill.name)
                 estimates[str(ground)] = duration * price
+                steps[str(ground)] = duration
             elif durations:
                 estimates[str(ground)] = sum(durations) / len(durations) * price
+                steps[str(ground)] = sum(durations) / len(durations)
             else:
                 estimates[str(ground)] = prior
+                steps[str(ground)] = self.skill_cost_prior_steps
+        self._expected_execution_steps = steps
         if missing:
             raise ValueError(f"pomdp_skill_step_costs prices no step count for {sorted(missing)}")
         self._pomdp_state = self._pomdp_state.model_copy(
@@ -250,10 +306,14 @@ class Tossing3DPomdpMethod(EesMethod):
         if complete and not self._pending_start_reset and ground is not None:
             if self._human_reset(ground=ground, resets=self._human_resets()) is None:
                 self._execution_durations.setdefault(ground, []).append(steps)
+                self._robot_execution_costs.setdefault(ground, []).append(cost)
             else:
                 self._human_execution_costs.setdefault(
                     self._human_reset_key(ground=ground), []
                 ).append(cost)
+                self._human_execution_steps.setdefault(
+                    self._human_reset_key(ground=ground), []
+                ).append(steps)
         # A forced reset is charged by the host but never enters the session cost the
         # planner scores, which would otherwise move its values with the reset's price.
         if not self._pending_start_reset:
@@ -398,6 +458,7 @@ class Tossing3DPomdpMethod(EesMethod):
             seed=self.seed,
             observation_probability_weight=self.pomdp_observation_probability_weight,
             log_full_search_tree=self.pomdp_log_full_search_tree,
+            value_bound_heuristic=self.pomdp_value_bound_heuristic,
             draw_scope=self.pomdp_draw_scope,
             variant=self.pomdp_determinized_variant,
             num_rollouts=self.pomdp_num_rollouts,
@@ -446,6 +507,8 @@ class Tossing3DPomdpMethod(EesMethod):
     def get_practice_policy(self, *, task: Task) -> Policy:
         """Start a practice session without resetting the learned skill state."""
         self._remaining_practice_actions = None
+        self._remaining_practice_steps = None
+        self._remaining_practice_episodes = None
         # G scores the current session, so its accumulated cost starts at zero.
         previous_session_cost = self._pomdp_state.accumulated_cost
         self._pomdp_state = self._pomdp_state.model_copy(update={"accumulated_cost": 0.0})
@@ -500,9 +563,51 @@ class Tossing3DPomdpMethod(EesMethod):
                 update={"starved_pools": (*self._pomdp_model.starved_pools, pair)}
             )
 
-    def observe_practice_action_budget(self, *, remaining_actions: int) -> None:
+    def observe_practice_action_budget(
+        self,
+        *,
+        remaining_actions: int,
+        remaining_steps: int | None = None,
+        remaining_episodes: int | None = None,
+    ) -> None:
         assert remaining_actions >= 0, "remaining_actions must be non-negative"
+        assert remaining_steps is None or remaining_steps >= 0, (
+            "remaining_steps must be non-negative"
+        )
+        assert remaining_episodes is None or remaining_episodes >= 0, (
+            "remaining_episodes must be non-negative"
+        )
         self._remaining_practice_actions = remaining_actions
+        self._remaining_practice_steps = (
+            remaining_steps if self.pomdp_plan_within_step_budget else None
+        )
+        self._remaining_practice_episodes = remaining_episodes
+
+    def action_episodes(self, *, ground_skill: GroundSkill) -> float:
+        """What one planned action takes from an episode budget: 1 for a try
+        (`EesMethod.counts_as_try`), 0 for anything else (setup skills, a person's
+        reset). The practice loop counts by the same rule (`practice_episode_dispatched`)."""
+        return (
+            1.0
+            if EesMethod.counts_as_try(
+                ground_skill=ground_skill, try_skills=self.practice_try_skills
+            )
+            else 0.0
+        )
+
+    def forecast_action_steps(self, *, ground_skill: GroundSkill) -> float:
+        """The control steps the planner expects one try of `ground_skill` to take: the
+        count its planning price is made from (a fixed table, the mean of its observed
+        runs, or the prior step count until it has run), and for a human skill the mean
+        steps its observed asks were charged. The always-ask wrapper's forced reset is
+        not counted."""
+        key = GroundSkillText.of(ground_skill=ground_skill)
+        if key not in self._expected_execution_steps:
+            raise ValueError(
+                f"no step forecast for {ground_skill.skill.name}: a practice step budget "
+                "needs practice accounting configured before planning"
+            )
+        return self._expected_execution_steps[key]
 
     def record_practice_attempt(
         self, *, skill_name: str, success: bool, consultation: SamplerConsultation
@@ -787,7 +892,21 @@ class Tossing3DPomdpMethod(EesMethod):
                     model=model,
                     trace=trace,
                     num_samples=self.pomdp_num_samples,
-                    remaining_actions=self._remaining_practice_actions,
+                    remaining_actions=(
+                        None if self.pomdp_plan_beyond_session else self._remaining_practice_actions
+                    ),
+                    remaining_steps=self._remaining_practice_steps,
+                    action_steps=(
+                        None
+                        if self._remaining_practice_steps is None
+                        else lambda action: self.forecast_action_steps(ground_skill=action)
+                    ),
+                    remaining_episodes=self._remaining_practice_episodes,
+                    action_episodes=(
+                        None
+                        if self._remaining_practice_episodes is None
+                        else lambda action: self.action_episodes(ground_skill=action)
+                    ),
                 )
             else:
                 assert horizon is not None
@@ -799,6 +918,17 @@ class Tossing3DPomdpMethod(EesMethod):
                     model=model,
                     trace=trace,
                     num_samples=self.pomdp_num_samples,
+                    **(
+                        {}
+                        if self._remaining_practice_episodes is None
+                        or not isinstance(planner, ExpectimaxPlanner)
+                        else {
+                            "remaining_episodes": self._remaining_practice_episodes,
+                            "action_episodes": lambda action: self.action_episodes(
+                                ground_skill=action
+                            ),
+                        }
+                    ),
                 )
         finally:
             trace.close()
@@ -836,6 +966,14 @@ class Tossing3DPomdpMethod(EesMethod):
             value=value,
             horizon=horizon,
             remaining_practice_actions=self._remaining_practice_actions,
+            remaining_practice_steps=self._remaining_practice_steps,
+            # Only a run with an episode budget says so: every other log is unchanged.
+            **(
+                {}
+                if self._remaining_practice_episodes is None
+                else {"remaining_practice_episodes": self._remaining_practice_episodes}
+            ),
+            **({"plan_beyond_session": True} if self.pomdp_plan_beyond_session else {}),
             solver=planner.name,
             max_search_iterations=(
                 planner.max_iterations if isinstance(planner, DeterminizedAStarPlanner) else None

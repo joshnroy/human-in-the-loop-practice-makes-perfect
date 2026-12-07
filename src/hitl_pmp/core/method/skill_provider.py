@@ -127,6 +127,32 @@ class SkillProvider(BaseModel, abc.ABC):
         del ground_skill, action
         return {}
 
+    def set_execution_trains(self, *, trains: bool) -> None:
+        """Whether the next robot execution trains the skill it runs. A method with a
+        practice target (DP) runs other skills only as setup on the way to it, and a
+        setup run does not train them. Nothing by default: a domain whose learning is
+        not scripted has nothing to switch."""
+        del trains
+
+    def failure_kept_predicates(self) -> dict[str, frozenset[str]]:
+        """Skill name -> the predicates of its success effects that a failed execution
+        also adds, for a skill whose failure is known in advance (Two Routes: either
+        route, success or failure, ends in After and needs a reset). Its deletes apply
+        too. Empty by default: a failure's effects are then learned from real failures."""
+        return {}
+
+    def goal_rewards(self) -> dict[str, float]:
+        """What reaching a task's goal is worth, by the name of a predicate that holds
+        in the goal state: a goal state holding several priced predicates is worth the
+        largest. Empty by default, which means every goal state is worth 1 -- a task is
+        solved or it is not. A domain overrides it when its goal can be reached in
+        ways that are not equally good (Two Routes: `ViaA`, `ViaB`).
+
+        Read by a method that values deployment (DP's task MDP, the belief-space
+        practice domain) and by analysis; EES plans for success alone and never reads
+        it."""
+        return {}
+
     def human_cube_bin_reset_skill(self) -> GroundSkill | None:
         """A domain-specific ground skill for `HumanCubeBinResetRequested`: offered
         to `EesMethod`'s planner as a mid-plan step. Its price is the practice-cost
