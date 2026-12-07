@@ -254,9 +254,12 @@ class Tossing3DPomdpMethod(EesMethod):
                 self._human_execution_costs.setdefault(
                     self._human_reset_key(ground=ground), []
                 ).append(cost)
-        self._pomdp_state = self._pomdp_state.model_copy(
-            update={"accumulated_cost": self._pomdp_state.accumulated_cost + cost}
-        )
+        # A forced reset is charged by the host but never enters the session cost the
+        # planner scores, which would otherwise move its values with the reset's price.
+        if not self._pending_start_reset:
+            self._pomdp_state = self._pomdp_state.model_copy(
+                update={"accumulated_cost": self._pomdp_state.accumulated_cost + cost}
+            )
         self._refresh_execution_forecasts()
         self.record_diagnostic(
             event="execution_cost",
@@ -460,16 +463,16 @@ class Tossing3DPomdpMethod(EesMethod):
     def model_forced_start_reset(self, *, start_atoms: frozenset[GroundAtom]) -> None:
         """Make the planner reset-aware (Josh, 2026-10-19): under the always-ask
         wrapper the search model follows every skill with continuous parameters by the
-        forced reset to `start_atoms`, at the price the real one is charged. Read once,
-        from the first practice session's scene: every sampled start abstracts to the
-        same atoms, and a reset that lands elsewhere is reported, not adopted."""
+        forced reset to `start_atoms`, free in the plan cost (Josh, 2026-12-01). Read
+        once, from the first practice session's scene: every sampled start abstracts to
+        the same atoms, and a reset that lands elsewhere is reported, not adopted."""
         assert self.always_ask_reset is not None
-        reset = ForcedStartReset(start_atoms=start_atoms, cost=self.start_reset_cost())
+        reset = ForcedStartReset(start_atoms=start_atoms)
         self._pomdp_model = self._pomdp_model.model_copy(update={"forced_start_reset": reset})
         self.record_diagnostic(
             event="forced_reset_model",
             start_atoms=DecisionLogEncoding.atoms(atoms=start_atoms),
-            cost=reset.cost,
+            cost=0.0,
         )
 
     def goal_failure_enters_random_mode(self) -> bool:
@@ -593,9 +596,9 @@ class Tossing3DPomdpMethod(EesMethod):
         )
 
     def record_forced_reset(self, *, reason: str, cost: float, consecutive_stranded: int) -> None:
-        """The always-ask wrapper overrode this step's decision with a full reset: charge
-        it to the session like any action, remember to expect its completion, and log
-        it apart from the planner's own choices. As at dispatch, the host charges it."""
+        """The always-ask wrapper overrode this step's decision with a full reset:
+        remember to expect its completion and log it apart from the planner's own
+        choices. The host charges it; the session cost the planner scores does not."""
         del cost
         self._pending_start_reset = True
         self.record_diagnostic(
