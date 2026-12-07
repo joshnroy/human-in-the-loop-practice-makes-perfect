@@ -645,6 +645,7 @@ class StepProtocolResume:
         "practice_episode_budget": "None",
         "measurement_interval_episodes": "None",
         "pomdp_plan_beyond_session": "False",
+        "pomdp_plan_within_step_budget": "True",
         "observe_session_end": "None",
     }
 

@@ -784,6 +784,15 @@ class Tossing3DPomdpCli(EesCli):
             "learning update at the session boundary: an approximation.",
         )
         parser.add_argument(
+            "--pomdp-plan-within-step-budget",
+            action=argparse.BooleanOptionalAction,
+            default=True,
+            help="determinized_astar only: a plan may spend only the practice steps that "
+            "are left, and an action whose forecast steps overshoot them is not taken "
+            "(default). --no-pomdp-plan-within-step-budget tells the planner nothing "
+            "about the steps left, as the Table I trees before 41ef31e6b did.",
+        )
+        parser.add_argument(
             "--pomdp-learn-skill-costs",
             action="store_true",
             help="Price each robot skill, like the human's, at the mean cost its "
@@ -937,6 +946,7 @@ class Tossing3DPomdpCli(EesCli):
                 pomdp_solver=args.pomdp_solver,
                 pomdp_max_search_iterations=args.pomdp_max_search_iterations,
                 pomdp_plan_beyond_session=args.pomdp_plan_beyond_session,
+                pomdp_plan_within_step_budget=args.pomdp_plan_within_step_budget,
                 pomdp_observation_probability_weight=args.pomdp_observation_probability_weight,
                 pomdp_log_full_search_tree=args.pomdp_log_full_search_tree,
                 pomdp_value_bound_heuristic=args.pomdp_value_bound_heuristic,

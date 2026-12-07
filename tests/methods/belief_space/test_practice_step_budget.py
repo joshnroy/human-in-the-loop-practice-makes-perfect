@@ -3,6 +3,7 @@
 import json
 from pathlib import Path
 
+from hitl_pmp.cli import Cli
 from hitl_pmp.core.practice_costs import (
     ChargeFunction,
     HumanCharge,
@@ -13,13 +14,14 @@ from hitl_pmp.environments.tworoutes.environment import TwoRoutesEnvironment
 from hitl_pmp.environments.tworoutes.skill_provider import TwoRoutesSkillProvider
 from hitl_pmp.methods.belief_space.rewarded_routes_domain import RewardedRoutesPracticeDomain
 from hitl_pmp.methods.belief_space.tossing3d_method import Tossing3DPomdpMethod
+from hitl_pmp.step_protocol import StepProtocolResume
 from tests.environments.tworoutes.run_fixtures import TwoRoutesRun
 
 # Known prices: the better-paid route costs 50 control steps a try, the other 2.
 PRICES = {"RouteA": 2.0, "RouteB": 50.0, "ResetA": 1.0}
 
 
-def _method(*, decision_log: Path) -> Tossing3DPomdpMethod:
+def _method(*, decision_log: Path, within_step_budget: bool = True) -> Tossing3DPomdpMethod:
     env = TwoRoutesEnvironment()
     provider = TwoRoutesSkillProvider(env=env)
     method = Tossing3DPomdpMethod(
@@ -35,6 +37,7 @@ def _method(*, decision_log: Path) -> Tossing3DPomdpMethod:
         ),
         pomdp_skill_step_costs=PRICES,
         decision_log=decision_log,
+        pomdp_plan_within_step_budget=within_step_budget,
     )
     method.configure_practice_accounting(
         accounting=PracticeAccounting(
@@ -47,9 +50,11 @@ def _method(*, decision_log: Path) -> Tossing3DPomdpMethod:
     return method
 
 
-def _decide(*, tmp_path: Path, name: str, remaining_steps: int | None) -> dict:
+def _decide(
+    *, tmp_path: Path, name: str, remaining_steps: int | None, within_step_budget: bool = True
+) -> dict:
     log = tmp_path / f"{name}.jsonl"
-    method = _method(decision_log=log)
+    method = _method(decision_log=log, within_step_budget=within_step_budget)
     method.env.hard_reset()
     atoms = method.abstract_state(state=method.env.get_current_state())
     if remaining_steps is None:
@@ -121,3 +126,45 @@ def test_the_practice_loop_tells_ours_the_steps_left_before_every_action(*, tmp_
     assert all(isinstance(s, int) and 0 < s <= 20 for s in seen)
     assert seen == sorted(seen, reverse=True)
     assert len(set(seen)) == len(seen)
+
+
+def test_with_the_step_budget_switched_off_a_tight_budget_changes_nothing(
+    *, tmp_path: Path
+) -> None:
+    """The Table I trees before 41ef31e6b planned as if no step budget were left to
+    respect; switched off, the planner is told nothing about the steps that remain."""
+    free = _decide(tmp_path=tmp_path, name="free", remaining_steps=None)
+    off = _decide(tmp_path=tmp_path, name="off", remaining_steps=20, within_step_budget=False)
+    assert off["remaining_practice_steps"] is None
+    assert (
+        (off["chosen"], off["value"]) == (free["chosen"], free["value"]) == ("RouteB", off["value"])
+    )
+    assert _plan(decision=off) == _plan(decision=free)
+    summary = next(e for e in off["search"] if e["event"] == "search_summary")
+    assert "selected_path_steps" not in summary
+    assert not any(e.get("reason") == "exceeds_remaining_steps" for e in off["search"])
+
+
+def test_the_practice_loop_with_the_switch_off_tells_ours_no_steps_left(*, tmp_path: Path) -> None:
+    output = TwoRoutesRun.run(
+        directory=tmp_path,
+        method="pomdp",
+        budget=20,
+        extra=(
+            "--pomdp-solver", "determinized_astar", "--pomdp-determinized-variant", "curtis",
+            "--pomdp-observation-probability-weight", "0.01", "--pomdp-inference-engine", "grid",
+            "--no-pomdp-compress-decision-log", "--no-pomdp-plan-within-step-budget",
+        ),
+    )  # fmt: skip
+    decisions = [
+        json.loads(line) for line in (output / "pomdp_decisions.jsonl").read_text().splitlines()
+    ]
+    decisions = [d for d in decisions if d.get("event") == "decision"]
+    assert decisions
+    assert all(d["remaining_practice_steps"] is None for d in decisions)
+
+
+def test_the_switch_defaults_on_and_runs_recorded_before_it_ran_with_it_on() -> None:
+    parsed = Cli.parse_args(argv=["--env", "lightswitch", "--method", "pomdp"])
+    assert parsed.pomdp_plan_within_step_budget is True
+    assert StepProtocolResume.ADDED_DEFAULTS["pomdp_plan_within_step_budget"] == "True"

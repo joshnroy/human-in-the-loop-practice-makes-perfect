@@ -123,6 +123,9 @@ class Tossing3DPomdpMethod(EesMethod):
     # the real session cost restarts at zero: exact under the linear cost objective,
     # which is additive, and not under the hard cost budget.
     pomdp_plan_beyond_session: bool = False
+    # Off, the planner is never told the practice steps that are left, as before
+    # 41ef31e6b: the Table I trees for Tossing and most of Pouring planned that way.
+    pomdp_plan_within_step_budget: bool = True
     pomdp_observation_probability_weight: float = Field(default=0.1, ge=0.0, allow_inf_nan=False)
     pomdp_draw_scope: DrawScope = "node"
     pomdp_determinized_variant: DeterminizedVariant = "algorithm3"
@@ -575,7 +578,9 @@ class Tossing3DPomdpMethod(EesMethod):
             "remaining_episodes must be non-negative"
         )
         self._remaining_practice_actions = remaining_actions
-        self._remaining_practice_steps = remaining_steps
+        self._remaining_practice_steps = (
+            remaining_steps if self.pomdp_plan_within_step_budget else None
+        )
         self._remaining_practice_episodes = remaining_episodes
 
     def action_episodes(self, *, ground_skill: GroundSkill) -> float:
