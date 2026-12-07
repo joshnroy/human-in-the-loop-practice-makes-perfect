@@ -443,7 +443,6 @@ class Tossing3DPracticeModel(BaseModel):
         ground_skill: GroundSkill,
         success: bool,
         was_random_exploration: bool,
-        observed_cost: float | None = None,
         consultation: SamplerConsultation | None = None,
         admitted: bool = True,
         sampler_has_success: bool = False,
@@ -460,7 +459,6 @@ class Tossing3DPracticeModel(BaseModel):
             state=state,
             success=success,
             was_random_exploration=was_random_exploration,
-            observed_cost=observed_cost,
             clock_on_conditioned_only=self.clock_on_conditioned_only,
             condition_competence=(
                 False

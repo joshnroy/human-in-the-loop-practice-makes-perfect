@@ -1,3 +1,4 @@
+import inspect
 from itertools import product
 
 import numpy as np
@@ -15,6 +16,7 @@ from hitl_pmp.environments.tossing3d.predicates import (
     NOT_HOLDING,
 )
 from hitl_pmp.environments.tossing3d.skill_provider import Tossing3DSkillProvider
+from hitl_pmp.methods.belief_space.competence_inference.belief import BayesianSkillBelief
 from hitl_pmp.methods.belief_space.expectimax import ExpectimaxPlanner
 from hitl_pmp.methods.belief_space.tossing3d_constants import (
     HUMAN_RESET_SKILLS,
@@ -427,13 +429,17 @@ def test_particle_filter_conditions_with_bernoulli_likelihood() -> None:
     assert float(posterior.diagnostics()["effective_sample_size"]) > 0.0
 
 
-def test_particle_filter_conditions_competence_and_cost_together() -> None:
-    prior = create_broad_particle_prior(num_particles=2_000, seed=19)
-
-    posterior = prior.condition_execution(success=True, observed_cost=1.0)
-
-    assert posterior.mean_competence() > prior.mean_competence()
-    assert abs(posterior.mean_cost() - 1.0) < abs(prior.mean_cost() - 1.0)
+def test_no_run_conditions_a_belief_on_cost() -> None:
+    """The particle-filter cost posterior was never fed (observed_cost=None at both
+    real call sites) and its support stopped at 20; it is deleted. A skill's price is
+    the cost estimator's (--pomdp-cost-estimator); a belief's cost column is its fixed
+    prior, read only when no practice-cost file prices the skill."""
+    assert (
+        "observed_cost" not in inspect.signature(Tossing3DPracticeModel.observe_outcome).parameters
+    )
+    for belief_type in (ParticleFilterBelief, BayesianSkillBelief):
+        assert not hasattr(belief_type, "condition_cost")
+        assert not hasattr(belief_type, "condition_execution")
 
 
 def test_sampled_theta_contains_joint_cost_particle() -> None:
@@ -690,13 +696,9 @@ def test_human_reset_observation_updates_its_joint_belief_without_training_credi
         ground_skill=reset,
         success=True,
         was_random_exploration=False,
-        observed_cost=0.25,
     )
     assert (
         observed.skill_beliefs[RESET_SAME_SIDE_SKILL] != state.skill_beliefs[RESET_SAME_SIDE_SKILL]
-    )
-    assert abs(mean_cost(belief=observed.skill_beliefs[RESET_SAME_SIDE_SKILL]) - 0.25) < abs(
-        mean_cost(belief=state.skill_beliefs[RESET_SAME_SIDE_SKILL]) - 0.25
     )
     assert observed.pending_examples.get(RESET_SAME_SIDE_SKILL, 0) == 1
 
@@ -741,7 +743,6 @@ def test_human_reset_refit_preserves_performance_without_synthetic_learning() ->
         ground_skill=reset,
         success=True,
         was_random_exploration=False,
-        observed_cost=0.25,
     )
     posterior = refit_belief_state(state=observed)
     assert posterior.skill_beliefs[RESET_SAME_SIDE_SKILL] == observed.skill_beliefs[

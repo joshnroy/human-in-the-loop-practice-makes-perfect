@@ -66,9 +66,16 @@ def test_model_and_search_key_release_hypothetical_posterior_buffers() -> None:
 
 
 @pytest.mark.parametrize("engine", ["particle", "grid"])
-def test_cache_identifier_changes_with_cost_posterior(*, engine) -> None:
+def test_cache_identifier_changes_with_the_cost_belief(*, engine) -> None:
     model = Tossing3DPracticeModel()
     belief = create_bayesian_prior(model="local_trend", engine=engine, seed=6, num_particles=32)
     assert _key(model=model, belief=belief) != _key(
-        model=model, belief=belief.condition_cost(observed_cost=1.0)
+        model=model,
+        belief=belief.model_copy(
+            update={
+                "cost_belief": belief.cost_belief.model_copy(
+                    update={"resampling_seed": belief.cost_belief.resampling_seed + 1}
+                )
+            }
+        ),
     )

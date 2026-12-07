@@ -93,7 +93,11 @@ def _bayesian_variants(*, belief: BayesianSkillBelief) -> dict[str, BayesianSkil
         "state_weights": belief.model_copy(update={"state_weights": bytes(weights)}),
         "parent_indices": belief.model_copy(update={"parent_indices": b"\x00" * 8}),
         "cost_belief": belief.model_copy(
-            update={"cost_belief": belief.cost_belief.condition_cost(observed_cost=1.0)}
+            update={
+                "cost_belief": belief.cost_belief.model_copy(
+                    update={"resampling_seed": belief.cost_belief.resampling_seed + 1}
+                )
+            }
         ),
     }
     for field in (

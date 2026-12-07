@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from math import lgamma, log, pi
 from typing import Protocol, TypeVar
 
 import numpy as np
@@ -13,7 +12,6 @@ from .types.skill_belief import (
     COMPETENCE_MIN,
     COST_MAX,
     COST_MIN,
-    COST_OBSERVATION_SCALE,
     LEARNING_RATE_MAX,
     LEARNING_RATE_MIN,
 )
@@ -30,7 +28,6 @@ class ParticleBelief(Protocol):
 
 BeliefT = TypeVar("BeliefT", bound=ParticleBelief)
 
-_OBSERVATION_DOF = 4.0
 _ESS_FRACTION = 0.5
 _SHRINKAGE = 0.98
 _STREAM_TAG = 0x524553414D504C45
@@ -52,37 +49,6 @@ def condition_outcome(*, belief: BeliefT, success: bool) -> BeliefT:
     parameters, weights = belief.arrays()
     likelihoods = parameters[:, 0] if success else 1.0 - parameters[:, 0]
     masses = weights * np.maximum(likelihoods, np.finfo(np.float64).tiny)
-    return _condition(belief=belief, parameters=parameters, masses=masses)
-
-
-def condition_execution(*, belief: BeliefT, success: bool, observed_cost: float) -> BeliefT:
-    """Condition competence and cost on the same completed execution."""
-    assert observed_cost >= 0.0
-    parameters, weights = belief.arrays()
-    outcome_likelihoods = parameters[:, 0] if success else 1.0 - parameters[:, 0]
-    cost_log_likelihoods = _student_t_log_likelihoods(
-        observation=observed_cost,
-        hypotheses=parameters[:, 2],
-        scale=COST_OBSERVATION_SCALE,
-    )
-    log_masses = (
-        np.log(weights)
-        + np.log(np.maximum(outcome_likelihoods, np.finfo(np.float64).tiny))
-        + cost_log_likelihoods
-    )
-    masses = np.exp(log_masses - float(np.max(log_masses)))
-    return _condition(belief=belief, parameters=parameters, masses=masses)
-
-
-def condition_cost(*, belief: BeliefT, observed_cost: float) -> BeliefT:
-    assert observed_cost >= 0.0
-    parameters, weights = belief.arrays()
-    log_masses = np.log(weights) + _student_t_log_likelihoods(
-        observation=observed_cost,
-        hypotheses=parameters[:, 2],
-        scale=COST_OBSERVATION_SCALE,
-    )
-    masses = np.exp(log_masses - float(np.max(log_masses)))
     return _condition(belief=belief, parameters=parameters, masses=masses)
 
 
@@ -120,12 +86,3 @@ def _resample(*, belief: BeliefT, parameters: np.ndarray, weights: np.ndarray) -
     rejuvenated[:, 2] = np.clip(rejuvenated[:, 2], COST_MIN, COST_MAX)
     result = belief.from_arrays(parameters=rejuvenated, weights=np.full(count, 1.0 / count))
     return result.model_copy(update={"resampling_count": belief.resampling_count + 1})
-
-
-def _student_t_log_likelihoods(
-    *, observation: float, hypotheses: np.ndarray, scale: float
-) -> np.ndarray:
-    dof = _OBSERVATION_DOF
-    normalizer = lgamma((dof + 1.0) / 2.0) - lgamma(dof / 2.0) - 0.5 * log(dof * pi) - log(scale)
-    residuals = (observation - hypotheses) / scale
-    return normalizer - (dof + 1.0) / 2.0 * np.log1p(residuals**2 / dof)

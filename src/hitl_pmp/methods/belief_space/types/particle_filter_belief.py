@@ -9,8 +9,6 @@ from pydantic import ConfigDict, Field, model_validator
 from typing_extensions import Self
 
 from hitl_pmp.methods.belief_space.tossing3d_particle_filter import (
-    condition_cost,
-    condition_execution,
     condition_outcome,
     make_rng,
     reflect_into_interval,
@@ -82,6 +80,9 @@ class ParticleFilterBelief(SkillBelief):
         return float(weights @ parameters[:, 1])
 
     def mean_cost(self) -> float:
+        """The cost column's prior mean. Nothing conditions it: a run's price is its cost
+        estimator's; this is read only where no practice-cost file prices a skill. The
+        column stays because the particle kernel's draws and covariance include it."""
         parameters, weights = self.arrays()
         return float(weights @ parameters[:, 2])
 
@@ -91,12 +92,6 @@ class ParticleFilterBelief(SkillBelief):
 
     def condition_outcome(self, *, success: bool) -> Self:
         return condition_outcome(belief=self, success=success)
-
-    def condition_execution(self, *, success: bool, observed_cost: float) -> Self:
-        return condition_execution(belief=self, success=success, observed_cost=observed_cost)
-
-    def condition_cost(self, *, observed_cost: float) -> Self:
-        return condition_cost(belief=self, observed_cost=observed_cost)
 
     def refit(self, *, training_examples: int) -> Self:
         assert training_examples >= 0

@@ -649,6 +649,7 @@ class StepProtocolResume:
         "pomdp_plan_within_step_budget": "True",
         "observe_session_end": "None",
         "pomdp_merge_interchangeable_outcomes": "True",
+        "pomdp_cost_estimator": "running_mean",
     }
 
     @staticmethod

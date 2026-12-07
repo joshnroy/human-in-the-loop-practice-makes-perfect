@@ -113,7 +113,7 @@ def _beliefs() -> list[object]:
         grid_b.condition_outcome(success=False).advance_cycle(training_examples=2),
         grid_a,
         particle,
-        particle.condition_cost(observed_cost=3.0),
+        particle.condition_outcome(success=True),
         create_broad_particle_prior(num_particles=32, seed=4),
         hypotheses,
         BayesianSkillBelief.model_validate_json(grid_b.model_dump_json()),

@@ -93,6 +93,13 @@ class EesCli:
         return parsed
 
     @staticmethod
+    def non_negative_float(*, value: str) -> float:
+        parsed = float(value)
+        if not parsed >= 0:
+            raise argparse.ArgumentTypeError(f"must be >= 0, got {value}")
+        return parsed
+
+    @staticmethod
     def open_unit_float(*, value: str) -> float:
         parsed = float(value)
         if not 0 < parsed < 1:
@@ -414,7 +421,7 @@ class EesCli:
         )
         parser.add_argument(
             "--skill-cost-prior-steps",
-            type=lambda value: EesCli.positive_float(value=value),
+            type=lambda value: EesCli.non_negative_float(value=value),
             default=None,
             help="pomdp and dp: control steps an untried skill, the human reset included, "
             "is priced at until its first observed cost (method default 1). EES has no "
@@ -887,6 +894,15 @@ class Tossing3DPomdpCli(EesCli):
             "always-ask trees, which predate it. No effect on other environments.",
         )
         parser.add_argument(
+            "--pomdp-cost-estimator",
+            choices=["running_mean", "histogram"],
+            default="running_mean",
+            help="How ours prices a skill from the costs it was charged: their running "
+            "mean, from --skill-cost-prior-steps until the first (default; every Table I "
+            "run), or the posterior mean of a flat-prior Gaussian histogram filter, 0 "
+            "until the first. The two agree once a skill has been observed.",
+        )
+        parser.add_argument(
             "--pomdp-plan-within-step-budget",
             action=argparse.BooleanOptionalAction,
             default=True,
@@ -1088,6 +1104,7 @@ class Tossing3DPomdpCli(EesCli):
                 pomdp_linear_cost_lambda=args.pomdp_linear_cost_lambda,
                 pomdp_skill_step_costs=skill_step_costs,
                 pomdp_learn_skill_costs=args.pomdp_learn_skill_costs,
+                pomdp_cost_estimator=args.pomdp_cost_estimator,
                 pomdp_known_skill_costs=tuple(
                     (name, float(cost))
                     for name, cost in (item.split("=", 1) for item in args.pomdp_known_skill_cost)
