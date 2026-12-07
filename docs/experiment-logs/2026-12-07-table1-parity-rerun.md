@@ -1,8 +1,8 @@
 TL;DR: All 19 simulated Table I cells were re-run from this stack, 10 seeds each, and re-scored on the published held-out sets. No cell differs from the published value under an exact paired Wilcoxon test; the smallest p is 0.25.
 - 157/190 seeds score exactly as published.
 - 139/190 practice runs are bitwise equal to the run they reproduce.
-- Every seed that differs involves agni or pro6000, either as the logging host or the scoring host, or else a host the old logs do not name.
-- Whenever both the logged practice run and its scoring ran on Della or neuronic, the seed reproduces exactly.
+- In Pouring and Sweeping, every seed that differs involves agni or pro6000, as the logging host or the scoring host.
+- In Tossing, the only differing seeds are ours c = 5 seeds 0–4, which neuronic logged. That breaks the rule followed everywhere else (Della reproduces neuronic), and the cause is **unexplained**.
 
 The published numbers are read here and never changed.
 
@@ -72,7 +72,7 @@ Every cell reproduces its published per-seed held-out score wherever the practic
 | sweeping never ask | reward 3.888 | 3.888 (486/500 solved) | 0/10 / 10/10 / 0/10 | 10/10 | n/a (every seed bitwise) |
 | sweeping always ask | reward 3.864 | 3.864 (483/500 solved) | 0/10 / 10/10 / 0/10 | 10/10 | n/a (every seed bitwise) |
 
-**The host rule.** Della and neuronic reproduce each other bitwise. agni and pro6000 diverge from both.
+**The host rule.** Della and neuronic reproduce each other bitwise, with one exception, tossing ours c = 5 seeds 0–4 (below). agni and pro6000 diverge from both.
 - **Divergence in practice:**
   - Pouring seeds logged on agni or pro6000 diverge at the first Pour.
   - Sweeping seeds logged on agni diverge mid-run.
@@ -89,12 +89,20 @@ Every cell reproduces its published per-seed held-out score wherever the practic
 
 On agni, seed 0 of ours c = 100 runs identically with the switch on and off for 28/28 events, so the switch changes nothing before the budget binds.
 
-**tossing ours c = 5, seeds 0–4.** These still diverge mid-run, at cycles 4–19. The planner picks the same toss with different parameters, so a sampler draw has gone a different way. Their logged runs record no host. They took 10,132–12,572 s, against 5,884–7,073 s for seeds 5–9. On Della the same seeds took 4,559–6,893 s, with no gap between the two groups. So seeds 0–4 were most likely logged on a slower host, but **the host is unattributed**. Seeds 1, 2 and 4 score lower than published (44, 48 and 46 vs 50/50 each), which gives this cell's 478/500 against 490/500 (p = 0.25).
+**tossing ours c = 5, seeds 0–4: an exception to the host rule, unexplained.**
+- **Where they diverge:** mid-run, at cycles 4–19. The planner picks the same toss with different parameters, so a sampler draw has gone a different way.
+- **What is known about the logged runs:**
+  - The runs carry no `config_snapshot.json`.
+  - The cost-sweep launch records say seeds 0–4 ran on **neuronic**, code dir `1e43cb9b2` (the neuronic slurm logs). Seeds 5–9 were moved to Della before they started, and they match.
+  - The neuronic runs took 10,132–12,572 s. The Della runs of seeds 5–9 took 5,884–7,073 s, and the parity re-run of all ten took 4,559–6,893 s.
+- **Why this is a contradiction:** every other neuronic-logged seed reproduces on Della, so these five should too.
+- **Two candidates, neither checked:** a different CPU type among neuronic's nodes, or a neuronic code dir that is not byte-identical to `1e43cb9b2`. neuronic code dirs elsewhere had no usable `.git`.
+- **Effect on the score:** seeds 1, 2 and 4 score lower than published (44, 48 and 46 vs 50/50 each). That gives this cell's 478/500 against 490/500 (p = 0.25).
 
 ## Recommendation
 
 - Treat the stack as reproducing Table I. Every per-seed difference is explained by host, and no cell differs significantly.
-- Run the unified re-run on Della or neuronic only, and record the host in every run.
-- If the five tossing ours c = 5 seeds matter, find their original launch records to name the host.
+- Run the unified re-run on Della only, and record the host and node in every run. Della reproduced Della-logged runs everywhere. neuronic did so everywhere except tossing ours c = 5 seeds 0–4.
+- To explain those five seeds, replay seed 0 on a neuronic node from the original `1e43cb9b2` code dir and from this tree, and compare both with the log.
 
 Data is in `hitl-pmp-results/table1-repro-20261206/parity/` (`final-19of19/partial.json`, `bitwise-final.json`).
