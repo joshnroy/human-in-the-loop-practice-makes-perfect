@@ -35,6 +35,10 @@ import logging
 from pydantic import BaseModel, Field, PrivateAttr
 
 from hitl_pmp.core.method.types import GroundSkill
+from hitl_pmp.core.problem.human.types import (
+    SAMPLED_START_RESET_DESTINATION,
+    SAMPLED_START_RESET_SKILL_NAME,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -52,16 +56,20 @@ class AlwaysAskReset(BaseModel):
 
     # An explicit price, used only when no practice-cost file prices the reset by name.
     cost: float | None = Field(default=None, ge=0.0, allow_inf_nan=False)
-    # Trigger 3. Off, a STOP-only session owes nothing and the wrapper asks once per
-    # parameterized attempt: the Tossing v13h always-ask runs (Josh, 14 Nov 2026), where
-    # this trigger drove ~216 extra resets per run after STOP-only sessions.
-    after_stop_only_session: bool = True
     # When named, only these parameterized skills owe a reset (3D Sweeping: the sweeps,
     # not gather, whose reset would undo it before sweep5; Josh 2026-11-23).
     trigger_skills: frozenset[str] | None = None
     # These skills owe a reset only when they fail (3D Sweeping: gather; Josh,
     # 2026-12-01). None: no skill does.
     failure_trigger_skills: frozenset[str] | None = None
+    # Trigger 3. Off, a STOP-only session owes nothing and the wrapper asks once per
+    # parameterized attempt: the Tossing v13h always-ask runs (Josh, 14 Nov 2026), where
+    # this trigger drove ~216 extra resets per run after STOP-only sessions.
+    after_stop_only_session: bool = True
+    # The human reset forced, by the name it is charged under: the full reset by
+    # default; a domain that cannot re-sample its scene mid-practice names its own
+    # (pouring's human_bulk_pour_back, Josh 2026-11-20), requested under that name.
+    skill: str = SAMPLED_START_RESET_SKILL_NAME
 
     _owed: str | None = PrivateAttr(default=None)
     _awaiting_outcome: bool = PrivateAttr(default=False)
@@ -70,6 +78,12 @@ class AlwaysAskReset(BaseModel):
     _stranded_run: int = PrivateAttr(default=0)
     _longest_stranded_run: int = PrivateAttr(default=0)
     _events: list[dict[str, object]] = PrivateAttr(default_factory=list)
+
+    def destination(self) -> str:
+        """The reset destination the forced reset is requested under."""
+        if self.skill == SAMPLED_START_RESET_SKILL_NAME:
+            return SAMPLED_START_RESET_DESTINATION
+        return self.skill
 
     @staticmethod
     def triggers(*, ground_skill: GroundSkill) -> bool:
