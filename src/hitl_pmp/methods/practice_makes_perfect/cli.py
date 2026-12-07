@@ -12,9 +12,6 @@ from hitl_pmp.methods.belief_space.practice_domain import (
     TOSSING3D_DOMAIN,
     PracticeDomain,
 )
-from hitl_pmp.methods.belief_space.rack_serving_domain import (
-    RACK_SERVING_DOMAIN,
-)
 from hitl_pmp.methods.belief_space.rewarded_routes_domain import RewardedRoutesPracticeDomain
 from hitl_pmp.methods.belief_space.skill_plans_domain import SkillPlansPracticeDomain
 from hitl_pmp.methods.belief_space.tossing3d_method import Tossing3DPomdpMethod
@@ -24,6 +21,7 @@ from hitl_pmp.methods.belief_space.types.practice_example_source import Practice
 from hitl_pmp.sampler_draws import SamplerDrawRecorder
 
 from .always_ask_reset import AlwaysAskReset
+from .curve_controlled_sampler import CurveControlledSampler
 from .dp_method import DpMethod
 from .dp_priors import DpPriorCalibration
 from .ees_method import EesMethod
@@ -112,11 +110,29 @@ class EesCli:
         return alpha, strength - alpha
 
     @staticmethod
+    def curve_controlled_sampler(
+        *, args: argparse.Namespace, provider: SkillProvider
+    ) -> CurveControlledSampler | None:
+        if not getattr(args, "curve_controlled_sampler", False):
+            return None
+        regions = provider.known_outcome_regions()
+        if not regions:
+            raise ValueError(
+                "--curve-controlled-sampler: this environment has no measured success and "
+                "failure regions for its skills"
+            )
+        return CurveControlledSampler(regions=regions)
+
+    @staticmethod
     def always_ask_reset(*, args: argparse.Namespace) -> AlwaysAskReset | None:
         if not args.always_ask_reset:
             return None
+        skills = getattr(args, "always_ask_reset_skills", None)
+        failure_skills = getattr(args, "always_ask_reset_failure_skills", None)
         return AlwaysAskReset(
             cost=args.always_ask_reset_cost,
+            trigger_skills=None if skills is None else frozenset(skills),
+            failure_trigger_skills=None if failure_skills is None else frozenset(failure_skills),
             after_stop_only_session=getattr(args, "always_ask_stop_only_reset", True),
         )
 
@@ -238,12 +254,40 @@ class EesCli:
             "(the paper uses 0.5).",
         )
         parser.add_argument(
+            "--competence-after-first-success",
+            action="store_true",
+            help="A skill with parameters conditions competence on its outcomes only from "
+            "its first practice success on; failures before it are uniform search.",
+        )
+        parser.add_argument(
+            "--refit-samplers-every-attempt",
+            action="store_true",
+            help="Refit a skill's learned sampler after each of its practice attempts, "
+            "not only at the end of a practice session.",
+        )
+        parser.add_argument(
             "--sampler-max-train-iters",
             type=int,
             default=EesMethod.model_fields["sampler_max_train_iters"].default,
             help="Gradient steps per sampler refit. The default 10000 matches "
             "predicators' settings.py default; the paper's launch configs override it "
             "to 100000, which trains the classifier to interpolation on Ball-Ring.",
+        )
+        parser.add_argument(
+            "--curve-controlled-sampler",
+            action="store_true",
+            help="Oracle control (experiment only): draw each skill's parameters from its "
+            "measured success region with probability min(1, 0.1 + 0.15 n), n its own "
+            "practice tries, else from its measured failure region, at practice and at "
+            "test, in place of the learned sampler. Needs a domain with measured regions.",
+        )
+        parser.add_argument(
+            "--competence-from-informed-only",
+            action="store_true",
+            help="Learn each skill's competence only from the sampler's informed picks: "
+            "a uniform draw made before the sampler's first success still counts as a "
+            "try but its outcome is not observed; one from a fit that has seen a success "
+            "counts. Off reproduces every earlier run.",
         )
         # Each default is the EesMethod field's; see that field for why it is what it
         # is. Only --reproduce-predicators-practice-target-history defaults on.
@@ -420,6 +464,20 @@ class EesCli:
             "prices reset_to_sampled_start. A costs file's price always wins.",
         )
         parser.add_argument(
+            "--always-ask-reset-skills",
+            nargs="+",
+            default=None,
+            help="Only these parameterized skills trigger --always-ask-reset's reset "
+            "after them (default: every skill with continuous parameters).",
+        )
+        parser.add_argument(
+            "--always-ask-reset-failure-skills",
+            nargs="+",
+            default=None,
+            help="These skills trigger --always-ask-reset's reset only when they fail "
+            "(default: none).",
+        )
+        parser.add_argument(
             "--defer-rendering",
             action=argparse.BooleanOptionalAction,
             default=False,
@@ -503,7 +561,10 @@ class EesCli:
             ),
             draw_recorder=draw_recorder,
             exploration_epsilon=args.exploration_epsilon,
+            competence_after_first_success=args.competence_after_first_success,
+            refit_samplers_every_attempt=args.refit_samplers_every_attempt,
             sampler_max_train_iters=args.sampler_max_train_iters,
+            competence_from_informed_only=args.competence_from_informed_only,
             goal_pursuit_horizon=args.goal_pursuit_horizon,
             goal_pursuit_init_cycles=args.goal_pursuit_init_cycles,
             goal_pursuit_interval=args.goal_pursuit_interval,
@@ -515,6 +576,9 @@ class EesCli:
             ),
             deploy_curve_priors=EesCli.deploy_curve_priors(args=args),
             always_ask_reset=EesCli.always_ask_reset(args=args),
+            curve_controlled_sampler=EesCli.curve_controlled_sampler(
+                args=args, provider=ctx.skill_provider
+            ),
             prior_alpha=prior[0],
             prior_beta=prior[1],
             reproduce_predicators_double_observe=args.reproduce_predicators_double_observe,
@@ -543,9 +607,13 @@ class Tossing3DPomdpCli(EesCli):
         "SweepOffShelf3DCli": SWEEP_OFF_SHELF_DOMAIN,
         # The kitchen is Tossing3D re-flavoured: the same skills, so the same domain.
         "KitchenRecyclingCli": TOSSING3D_DOMAIN,
-        "RackServingCli": RACK_SERVING_DOMAIN,
         # Built from the provider: the routes and their rewards are the domain's flags.
         "TwoRoutesCli": lambda provider: RewardedRoutesPracticeDomain.from_provider(
+            provider=provider
+        ),
+        # Serving is the chained toy's interface over the 3D scene: the toy's own
+        # domain, read the same way.
+        "RackServingCli": lambda provider: RewardedRoutesPracticeDomain.from_provider(
             provider=provider
         ),
     }
@@ -730,10 +798,19 @@ class Tossing3DPomdpCli(EesCli):
             choices=[evidence.value for evidence in CompetenceEvidence],
             default=Tossing3DPomdpMethod.model_fields["pomdp_competence_evidence"].default.value,
             help="Which toss practice outcomes condition competence: all attempts, "
-            "all but epsilon-greedy random picks (default), or only the classifier's "
-            "informed argmax picks. Every attempt still trains the sampler and "
-            "advances the training clock; skills without a sampler are always "
-            "conditioned.",
+            "all but epsilon-greedy random picks (default), only the classifier's "
+            "informed argmax picks, or sampler_succeeded: all but epsilon picks and "
+            "uniform draws made before the sampler's first success. Every attempt still "
+            "trains the sampler and "
+            "advances the training clock (unless --pomdp-clock-on-conditioned-only); "
+            "skills without a sampler are always conditioned.",
+        )
+        parser.add_argument(
+            "--pomdp-clock-on-conditioned-only",
+            action="store_true",
+            help="A try --pomdp-competence-evidence keeps out of competence also leaves "
+            "the learning curve's training clock alone, in the observed update and in "
+            "the planner's forecast. Off (default): every try advances the clock.",
         )
         parser.add_argument("--pomdp-grid-competence-bins", type=int, default=25)
         parser.add_argument("--pomdp-grid-learning-rate-bins", type=int, default=16)
@@ -777,11 +854,12 @@ class Tossing3DPomdpCli(EesCli):
             "--pomdp-plan-beyond-session",
             action=argparse.BooleanOptionalAction,
             default=False,
-            help="determinized_astar only: a plan may run past the end of the practice "
-            "session. It is bounded by the practice budget that is left (steps, and "
-            "tries under --practice-episode-budget) and by --pomdp-max-search-iterations "
-            "instead of by the session's remaining actions. The search models no "
-            "learning update at the session boundary: an approximation.",
+            help="A plan may run past the end of the practice session. It is bounded by "
+            "the practice budget that is left (steps, and tries under "
+            "--practice-episode-budget) and by --pomdp-max-search-iterations "
+            "(determinized_astar) or --pomdp-search-depth (expectimax) instead of by the "
+            "session's remaining actions. The search models no learning update at the "
+            "session boundary: an approximation.",
         )
         parser.add_argument(
             "--pomdp-plan-within-step-budget",
@@ -845,11 +923,6 @@ class Tossing3DPomdpCli(EesCli):
                 "--pomdp-search-depth is an expectimax flag: --pomdp-solver "
                 "determinized_astar is bounded by --pomdp-max-search-iterations and the "
                 "session's remaining actions, never a search depth"
-            )
-        if args.pomdp_plan_beyond_session and args.pomdp_solver != "determinized_astar":
-            raise ValueError(
-                "--pomdp-plan-beyond-session is a determinized_astar flag: expectimax is "
-                "bounded by its search depth"
             )
         domain = Tossing3DPomdpCli.DOMAINS.get(env_cli.__name__)
         if env_cli.__name__ in {"FrozenPourCli", "KitchenCli"}:
@@ -922,7 +995,10 @@ class Tossing3DPomdpCli(EesCli):
                 ),
                 deploy_curve_priors=EesCli.deploy_curve_priors(args=args),
                 exploration_epsilon=args.exploration_epsilon,
+                competence_after_first_success=args.competence_after_first_success,
+                refit_samplers_every_attempt=args.refit_samplers_every_attempt,
                 sampler_max_train_iters=args.sampler_max_train_iters,
+                competence_from_informed_only=args.competence_from_informed_only,
                 goal_pursuit_horizon=args.goal_pursuit_horizon,
                 goal_pursuit_init_cycles=args.goal_pursuit_init_cycles,
                 goal_pursuit_interval=args.goal_pursuit_interval,
@@ -930,6 +1006,9 @@ class Tossing3DPomdpCli(EesCli):
                 competence_window_size=args.competence_window_size,
                 competence_recency_size=args.competence_recency_size,
                 always_ask_reset=EesCli.always_ask_reset(args=args),
+                curve_controlled_sampler=EesCli.curve_controlled_sampler(
+                    args=args, provider=ctx.skill_provider
+                ),
                 reproduce_predicators_double_observe=args.reproduce_predicators_double_observe,
                 reproduce_predicators_practice_target_history=(
                     args.reproduce_predicators_practice_target_history
@@ -958,6 +1037,7 @@ class Tossing3DPomdpCli(EesCli):
                 pomdp_competence_model=args.pomdp_competence_model,
                 pomdp_inference_engine=args.pomdp_inference_engine,
                 pomdp_competence_evidence=CompetenceEvidence(args.pomdp_competence_evidence),
+                pomdp_clock_on_conditioned_only=args.pomdp_clock_on_conditioned_only,
                 pomdp_grid_competence_bins=args.pomdp_grid_competence_bins,
                 pomdp_grid_learning_rate_bins=args.pomdp_grid_learning_rate_bins,
                 pomdp_competence_process_noise_std=args.pomdp_competence_process_noise_std,
@@ -1059,14 +1139,38 @@ class DpCli(EesCli):
             "--dp-budget",
             type=lambda value: EesCli.positive_float(value=value),
             required=True,
-            help="DP budget B in the explicit --dp-budget-unit: cost or target-skill episodes.",
+            help="DP budget B in --dp-budget-unit: cost, target episodes or executions.",
         )
         parser.add_argument(
             "--dp-budget-unit",
-            choices=["cost", "episodes"],
+            choices=["cost", "episodes", "executions"],
             default=fields["dp_budget_unit"].default,
             help="Cost includes robot steps and human resets; episodes count completed target "
-            "rollouts, successful or failed, excluding setup executions and human resets.",
+            "rollouts, successful or failed, excluding setup executions and human resets; "
+            "executions count every completed robot try-skill run (--practice-try-skills), "
+            "setup included, human resets excluded.",
+        )
+        parser.add_argument(
+            "--dp-protocol",
+            choices=["ours", "author"],
+            default=fields["dp_protocol"].default,
+            help="ours: the protocol every published DP number used. author: the DP "
+            "authors' released code where it decides (re-solve after every target attempt, "
+            "windowed competence with their acceptance rule, their Delta update, lazy skill "
+            "choice, discount 0.99), on the same budget, unit and charges.",
+        )
+        parser.add_argument(
+            "--dp-author-initial-competence",
+            type=float,
+            default=fields["dp_author_initial_competence"].default,
+            help="--dp-protocol author: every robot skill's starting competence (upstream "
+            "0.001). Unset, each starts at the competence its prior gives it.",
+        )
+        parser.add_argument(
+            "--curve-count-setup-tries",
+            action="store_true",
+            help="Trial, with --curve-controlled-sampler only: a setup run of a skill also "
+            "counts toward that skill's n in alpha(n). It still trains nothing else.",
         )
         parser.add_argument(
             "--dp-allocation-schedule",
@@ -1173,6 +1277,8 @@ class DpCli(EesCli):
     def run(*, args: argparse.Namespace, env_cli: type[EnvironmentCli]) -> None:
         if getattr(args, "ees_preview_test_goals", False):
             raise ValueError("--ees-preview-test-goals applies only to --method ees")
+        if args.curve_count_setup_tries and not args.curve_controlled_sampler:
+            raise ValueError("--curve-count-setup-tries needs --curve-controlled-sampler")
         if args.dp_prior_calibration is not None:
             calibration = DpPriorCalibration.load(path=args.dp_prior_calibration)
             if (calibration.environment, calibration.layout, calibration.variant) != (
@@ -1194,6 +1300,9 @@ class DpCli(EesCli):
                 dp_budget=args.dp_budget,
                 dp_budget_unit=args.dp_budget_unit,
                 dp_allocation_schedule=args.dp_allocation_schedule,
+                dp_protocol=args.dp_protocol,
+                dp_author_initial_competence=args.dp_author_initial_competence,
+                curve_count_setup_tries=args.curve_count_setup_tries,
                 dp_solver=args.dp_solver,
                 dp_solver_time_limit=args.dp_solver_time_limit,
                 dp_prior_calibration=args.dp_prior_calibration,

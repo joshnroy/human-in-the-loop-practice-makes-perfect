@@ -89,6 +89,10 @@ class Tossing3DPracticeModel(BaseModel):
     random_toss_competence: float = Field(default=0.25, ge=0.0, le=1.0)
     exploration_epsilon: float = Field(default=0.5, ge=0.0, le=1.0)
     competence_evidence: CompetenceEvidence = CompetenceEvidence.NON_EPSILON
+    # `Tossing3DPomdpMethod.pomdp_clock_on_conditioned_only`: a try kept out of
+    # competence leaves the training clock alone too. Dumped only when on, so every
+    # other run's decision log is byte-identical.
+    clock_on_conditioned_only: bool = Field(default=False, exclude_if=lambda on: not on)
     # None: the domain's own deployment horizon.
     deployment_horizon: int | None = Field(default=None, ge=0)
     linear_cost_lambda: float | None = Field(default=None, ge=0.0, allow_inf_nan=False)
@@ -395,30 +399,47 @@ class Tossing3DPracticeModel(BaseModel):
         was_random_exploration: bool,
         observed_cost: float | None = None,
         consultation: SamplerConsultation | None = None,
+        admitted: bool = True,
+        sampler_has_success: bool = False,
     ) -> Tossing3DBeliefState:
         """Apply any belief observation associated with a practiced skill.
 
         With a `consultation`, `competence_evidence` decides whether the outcome
         conditions competence; without one (a reset) the attempt is not
-        epsilon-random and is admitted."""
+        epsilon-random and is admitted. `admitted=False` (the method's
+        before-first-success rule) keeps a consulted outcome out as well.
+        `sampler_has_success`: whether the fit that made the pick had seen a success
+        (`CompetenceEvidence.SAMPLER_SUCCEEDED`)."""
         return self._skill_belief_models[ground_skill].observe_outcome(
             state=state,
             success=success,
             was_random_exploration=was_random_exploration,
             observed_cost=observed_cost,
+            clock_on_conditioned_only=self.clock_on_conditioned_only,
             condition_competence=(
-                None
+                False
+                if not admitted
+                else None
                 if consultation is None
-                else self.competence_evidence.admits(consultation=consultation)
+                else self.competence_evidence.admits(
+                    consultation=consultation, sampler_has_success=sampler_has_success
+                )
             ),
         )
 
     def observe_training_example(
-        self, *, state: Tossing3DBeliefState, skill_name: str, success: bool
+        self,
+        *,
+        state: Tossing3DBeliefState,
+        skill_name: str,
+        success: bool,
+        advance_clock: bool = True,
     ) -> Tossing3DBeliefState:
-        """Apply any learning-curve update associated with a sampler example."""
+        """Apply any learning-curve update associated with a sampler example.
+        `advance_clock=False` keeps the row as sampler data without counting it on the
+        training clock (`clock_on_conditioned_only`, for a try kept out of competence)."""
         return self._skill_belief_models_by_name[skill_name].observe_training_example(
-            state=state, success=success
+            state=state, success=success, advance_clock=advance_clock
         )
 
     def get_valid_actions(self, *, environment_state: Tossing3DSearchState) -> list[GroundSkill]:
@@ -538,6 +559,7 @@ class Tossing3DPracticeModel(BaseModel):
                 ),
                 tuple(sorted(belief_state.pending_examples.items())),
                 tuple(sorted(belief_state.sampler_training.items())),
+                tuple(sorted(belief_state.uncounted_skills)),
                 self.cost_key(cost=belief_state.accumulated_cost),
                 horizon,
             )
@@ -556,6 +578,7 @@ class Tossing3DPracticeModel(BaseModel):
             ),
             tuple(sorted(belief_state.pending_examples.items())),
             tuple(sorted(belief_state.sampler_training.items())),
+            tuple(sorted(belief_state.uncounted_skills)),
             self.cost_key(cost=belief_state.accumulated_cost),
             horizon,
         )
@@ -628,8 +651,10 @@ class Tossing3DPracticeModel(BaseModel):
         continuous parameters is then followed, in every branch, by the human's reset:
         the branch keeps its belief update and its cost and lands in the start state.
         A toss is then worth "learn, then be reset and practise again" rather than a
-        dead end. The reset adds nothing to the plan cost, so the planner's choices do
-        not depend on its price."""
+        dead end. A failure-trigger skill is followed by the reset in its failure
+        branches only -- success judged as `_EesEpisode.observe_pending` judges it. The
+        reset adds nothing to the plan cost, so the planner's choices do not depend on
+        its price."""
         branches = transition_outcomes(
             environment_state=environment_state,
             state=state,
@@ -641,13 +666,22 @@ class Tossing3DPracticeModel(BaseModel):
             failure_effect_counts=self.failure_effect_counts,
             competence_evidence=self.competence_evidence,
             domain=self._domain,
+            clock_on_conditioned_only=self.clock_on_conditioned_only,
         )
         reset = self.forced_start_reset
-        if reset is None or action.skill.param_dim == 0:
+        if reset is None:
             return branches
+        if reset.follows(skill=action.skill):
+            return tuple(
+                (probability, next_state, reset.start_atoms)
+                for probability, next_state, _atoms in branches
+            )
+        if not reset.follows_failure(skill=action.skill):
+            return branches
+        promised = action.expected_add_effects(before_atoms=environment_state.true_atoms)
         return tuple(
-            (probability, next_state, reset.start_atoms)
-            for probability, next_state, _atoms in branches
+            (probability, next_state, atoms if promised <= atoms else reset.start_atoms)
+            for probability, next_state, atoms in branches
         )
 
     def sample_next_states(
@@ -710,6 +744,7 @@ class Tossing3DPracticeModel(BaseModel):
             ),
             tuple(sorted(state.pending_examples.items())),
             tuple(sorted(state.sampler_training.items())),
+            tuple(sorted(state.uncounted_skills)),
             state.accumulated_cost,
             cost,
         )

@@ -140,6 +140,10 @@ class Tossing3DPomdpMethod(EesMethod):
     pomdp_competence_model: Literal["global_curve", "local_trend"] = "local_trend"
     pomdp_inference_engine: Literal["particle", "grid"] = "particle"
     pomdp_competence_evidence: CompetenceEvidence = CompetenceEvidence.NON_EPSILON
+    # A try `pomdp_competence_evidence` keeps out of competence also leaves the
+    # learning curve's training clock alone (Josh, 2026-11-25). Off: every try advances
+    # the clock, as it always has.
+    pomdp_clock_on_conditioned_only: bool = False
     pomdp_grid_competence_bins: int = Field(default=25, ge=3)
     pomdp_grid_learning_rate_bins: int = Field(default=16, ge=2)
     pomdp_competence_process_noise_std: float = Field(default=0.03, ge=0.0)
@@ -177,6 +181,8 @@ class Tossing3DPomdpMethod(EesMethod):
     _pomdp_model: Tossing3DPracticeModel = PrivateAttr()
     _decision_index: int = PrivateAttr(default=0)
     _cycle_index: int = PrivateAttr(default=0)
+    # Whether the last observed try conditioned competence (`observe_outcome`).
+    _last_outcome_conditioned: bool = PrivateAttr(default=True)
     _practice_values: dict[str, float] = PrivateAttr(default_factory=dict)
     _belief_history: dict[str, list[BayesianSkillBelief]] = PrivateAttr(default_factory=dict)
     _execution_durations: dict[GroundSkill, list[int]] = PrivateAttr(default_factory=dict)
@@ -474,6 +480,7 @@ class Tossing3DPomdpMethod(EesMethod):
             domain=self.pomdp_domain,
             exploration_epsilon=self.exploration_epsilon,
             competence_evidence=self.pomdp_competence_evidence,
+            clock_on_conditioned_only=self.pomdp_clock_on_conditioned_only,
             ground_skills=tuple(ground_skills),
             linear_cost_lambda=self.pomdp_linear_cost_lambda,
             object_symmetry=reduce_search,
@@ -525,12 +532,17 @@ class Tossing3DPomdpMethod(EesMethod):
 
     def model_forced_start_reset(self, *, start_atoms: frozenset[GroundAtom]) -> None:
         """Make the planner reset-aware (Josh, 2026-10-19): under the always-ask
-        wrapper the search model follows every skill with continuous parameters by the
-        forced reset to `start_atoms`, free in the plan cost (Josh, 2026-12-01). Read
-        once, from the first practice session's scene: every sampled start abstracts to
-        the same atoms, and a reset that lands elsewhere is reported, not adopted."""
+        wrapper the search model follows every skill with continuous parameters (only the
+        wrapper's trigger skills, when it names some) by the forced reset to
+        `start_atoms`, free in the plan cost (Josh, 2026-12-01). Read once, from the
+        first practice session's scene: every sampled start abstracts to the same atoms,
+        and a reset that lands elsewhere is reported, not adopted."""
         assert self.always_ask_reset is not None
-        reset = ForcedStartReset(start_atoms=start_atoms)
+        reset = ForcedStartReset(
+            start_atoms=start_atoms,
+            trigger_skills=self.always_ask_reset.trigger_skills,
+            failure_trigger_skills=self.always_ask_reset.failure_trigger_skills,
+        )
         self._pomdp_model = self._pomdp_model.model_copy(update={"forced_start_reset": reset})
         self.record_diagnostic(
             event="forced_reset_model",
@@ -622,12 +634,21 @@ class Tossing3DPomdpMethod(EesMethod):
         self._pending_consultation = (skill_name, consultation)
 
     def observe_outcome(
-        self, *, ground_skill: GroundSkill, success: bool, was_random_exploration: bool = False
+        self,
+        *,
+        ground_skill: GroundSkill,
+        success: bool,
+        was_random_exploration: bool = False,
+        was_uninformative: bool = False,
     ) -> None:
+        admitted = not self.excluded_before_first_success(
+            ground_skill=ground_skill, success=success
+        )
         super().observe_outcome(
             ground_skill=ground_skill,
             success=success,
             was_random_exploration=was_random_exploration,
+            was_uninformative=was_uninformative,
         )
         pending, self._pending_consultation = self._pending_consultation, None
         consultation = None
@@ -635,6 +656,18 @@ class Tossing3DPomdpMethod(EesMethod):
             skill_name, consultation = pending
             assert skill_name == ground_skill.skill.name, (skill_name, ground_skill.skill.name)
             assert (consultation is SamplerConsultation.EPSILON_RANDOM) == was_random_exploration
+        sampler = self._samplers.get(ground_skill.skill.name)
+        sampler_has_success = sampler is not None and sampler.fitted_with_success
+        conditioned = (
+            not was_random_exploration
+            if consultation is None
+            else admitted
+            and self.pomdp_competence_evidence.admits(
+                consultation=consultation, sampler_has_success=sampler_has_success
+            )
+        )
+        # Read by `observe_sampler_outcome`, which the episode calls next for this try.
+        self._last_outcome_conditioned = conditioned
         self._pomdp_state = self._pomdp_model.observe_outcome(
             state=self._pomdp_state,
             ground_skill=ground_skill,
@@ -642,6 +675,8 @@ class Tossing3DPomdpMethod(EesMethod):
             was_random_exploration=was_random_exploration,
             observed_cost=None,
             consultation=consultation,
+            admitted=admitted,
+            sampler_has_success=sampler_has_success,
         )
         self.record_diagnostic(
             event="outcome",
@@ -650,11 +685,7 @@ class Tossing3DPomdpMethod(EesMethod):
             random_exploration=was_random_exploration,
             consultation=None if consultation is None else consultation.value,
             competence_evidence=self.pomdp_competence_evidence.value,
-            competence_conditioned=(
-                not was_random_exploration
-                if consultation is None
-                else self.pomdp_competence_evidence.admits(consultation=consultation)
-            ),
+            competence_conditioned=conditioned,
             belief=self._pomdp_state.model_dump(mode="json"),
             beliefs=self.belief_diagnostics(),
             estimated_costs=self.practice_skill_costs(),
@@ -813,7 +844,11 @@ class Tossing3DPomdpMethod(EesMethod):
             success=success,
         )
         self._pomdp_state = self._pomdp_model.observe_training_example(
-            state=self._pomdp_state, skill_name=skill_name, success=success
+            state=self._pomdp_state,
+            skill_name=skill_name,
+            success=success,
+            advance_clock=not self.pomdp_clock_on_conditioned_only
+            or self._last_outcome_conditioned,
         )
 
     def end_cycle(self) -> None:
@@ -861,8 +896,46 @@ class Tossing3DPomdpMethod(EesMethod):
         )
         self._cycle_index += 1
 
+    def uncounted_skills(self) -> frozenset[str]:
+        """Under `pomdp_clock_on_conditioned_only`, the skills with continuous
+        parameters, and no sampler of the domain's own, whose next greedy pick
+        `pomdp_competence_evidence` would keep out: taken as informed from a trained
+        fit and uninformative otherwise, as `greedy_draw_admitted` takes it."""
+        if not self.pomdp_clock_on_conditioned_only:
+            return frozenset()
+        uncounted = set()
+        for ground_skill in self._pomdp_model.ground_skills:
+            name = ground_skill.skill.name
+            if ground_skill.skill.param_dim == 0 or name in self.pomdp_domain.sampler_skills:
+                continue
+            curve = self.curve_controlled_sampler
+            if curve is not None and curve.controls(name=name):
+                # The oracle's next pick is informed and counts, whatever the fit.
+                continue
+            if (
+                self.pomdp_domain.belief_name(skill_name=name)
+                not in self._pomdp_state.skill_beliefs
+            ):
+                continue
+            sampler = self._samplers.get(name)
+            if not self.pomdp_competence_evidence.admits(
+                consultation=(
+                    SamplerConsultation.INFORMED
+                    if sampler is not None and sampler.fitted_mixed_classes
+                    else SamplerConsultation.UNINFORMATIVE
+                ),
+                sampler_has_success=sampler is not None and sampler.fitted_with_success,
+            ):
+                uncounted.add(name)
+        return frozenset(uncounted)
+
     def select_skill_to_practice(self, *, true_atoms: frozenset[GroundAtom]) -> list[GroundSkill]:
         self._refresh_execution_forecasts()
+        if self.pomdp_clock_on_conditioned_only:
+            # The forecast's start: which skills' next pick the robot would not count.
+            self._pomdp_state = self._pomdp_state.model_copy(
+                update={"uncounted_skills": self.uncounted_skills()}
+            )
         self._decision_index += 1
         trace = SearchTrace()
         model: BeliefSpaceModel[
@@ -876,7 +949,7 @@ class Tossing3DPomdpMethod(EesMethod):
         horizon = None
         if not isinstance(planner, DeterminizedAStarPlanner):
             horizon = self.search_depth
-            if self._remaining_practice_actions is not None:
+            if self._remaining_practice_actions is not None and not self.pomdp_plan_beyond_session:
                 horizon = min(horizon, self._remaining_practice_actions)
         search_started_at = time.perf_counter()
         try:

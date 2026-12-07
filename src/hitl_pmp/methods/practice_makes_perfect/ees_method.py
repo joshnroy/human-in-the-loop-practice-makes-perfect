@@ -40,8 +40,9 @@ from hitl_pmp.planning.types import TranslationCache
 from hitl_pmp.results_writer.jsonl_log import JsonlLog
 from hitl_pmp.sampler_draws import SamplerDrawRecorder
 
-from .always_ask_reset import PARAMETERIZED_SKILL, STOP_ONLY_SESSION, STRANDED, AlwaysAskReset
+from .always_ask_reset import STOP_ONLY_SESSION, STRANDED, AlwaysAskReset
 from .competence_models import OptimisticSkillCompetenceModel
+from .curve_controlled_sampler import CurveControlledSampler
 from .wrapped_sampler import LearnedSkillSampler, SamplerChoice
 
 logger = logging.getLogger(__name__)
@@ -162,6 +163,13 @@ class EesMethod(Method):
     # CFG.active_sampler_learning_exploration_epsilon -- the paper: "epsilon-greedy
     # with epsilon = 0.5".
     exploration_epsilon: float = 0.5
+    # A sampler-driven skill's outcomes condition its competence only from its first
+    # success on (Josh, 2026-11-18): before any success the sampler is uniform search,
+    # whose failure rate says nothing about the skill the robot will deploy.
+    competence_after_first_success: bool = False
+    # Refit a skill's sampler after each of its attempts, rather than only at the end
+    # of a session (Josh, 2026-11-18), so practice inside one long session improves.
+    refit_samplers_every_attempt: bool = False
     # CFG.active_sampler_learning_num_samples
     num_candidates: int = Field(default=100, gt=0)
     # Keep the original iid proposal distribution, conditioning only on the
@@ -248,6 +256,11 @@ class EesMethod(Method):
     # EES's, or a subclass's -- still chooses every robot action; see
     # `always_ask_reset.py`.
     always_ask_reset: AlwaysAskReset | None = None
+    # `--curve-controlled-sampler` (Josh, 2026-11-25): an oracle control. For every
+    # skill it has measured regions for, it draws the parameters in place of the
+    # learned sampler and its epsilon exploration, at practice and at test. None (off)
+    # leaves every draw, and the deployment snapshot, as they were.
+    curve_controlled_sampler: CurveControlledSampler | None = None
     # Local extension, off by default (`--ees-preview-test-goals`): the test-task
     # distribution's goals, told to EES before practice. At the first practice period
     # each becomes a seen task from that period's initial abstract state, pinned so the
@@ -332,6 +345,12 @@ class EesMethod(Method):
     # Running at the paper config's 100000 reproduces predicators' own score
     # (89.0 +- 16.0 against its 91.0 +- 12.0) -- a positive control on the port.
     sampler_max_train_iters: int = 10000
+    # Opt-in (Josh, 2026-11-15): learn competence only from the sampler's informed picks.
+    # An uninformative pick made before the sampler's first success (no success yet to
+    # learn from, so a uniform draw; `picked_before_sampler_success`) is skipped rather
+    # than observed, but still counts as a try. One from an all-success fit counts
+    # (coordinator for Josh, 2026-11-24). Off reproduces every earlier run.
+    competence_from_informed_only: bool = False
 
     _practice_accounting: PracticeAccounting | None = PrivateAttr(default=None)
     _execution_ground_skill: GroundSkill | None = PrivateAttr(default=None)
@@ -343,6 +362,8 @@ class EesMethod(Method):
     # `reproduce_predicators_practice_target_history` is on; competence always reads
     # its own random-excluding history in `_competence_models` instead.
     _all_attempt_outcomes: dict[GroundSkill, list[bool]] = PrivateAttr()
+    # Names of the skills that have succeeded at least once in practice.
+    _succeeded_skills: set[str] = PrivateAttr(default_factory=set)
     _samplers: dict[str, LearnedSkillSampler] = PrivateAttr()
     # (init_atoms, goal) for each task EES has been handed, newest last.
     _seen_tasks: list[tuple[frozenset[GroundAtom], frozenset[GroundAtom]]] = PrivateAttr()
@@ -537,7 +558,12 @@ class EesMethod(Method):
         return type(self).select_skill_to_practice is EesMethod.select_skill_to_practice
 
     def observe_outcome(
-        self, *, ground_skill: GroundSkill, success: bool, was_random_exploration: bool = False
+        self,
+        *,
+        ground_skill: GroundSkill,
+        success: bool,
+        was_random_exploration: bool = False,
+        was_uninformative: bool = False,
     ) -> None:
         """Records one practice outcome against a skill's competence model.
 
@@ -558,7 +584,40 @@ class EesMethod(Method):
         is on.
         """
         self._all_attempt_outcomes.setdefault(ground_skill, []).append(success)
-        model = self.competence_model(ground_skill=ground_skill)
+        if self.before_first_success(ground_skill=ground_skill, success=success):
+            return
+        self.record_competence_outcome(
+            model=self.competence_model(ground_skill=ground_skill),
+            success=success,
+            was_random_exploration=was_random_exploration,
+            was_uninformative=was_uninformative,
+        )
+
+    def picked_before_sampler_success(
+        self, *, skill_name: str, consultation: SamplerConsultation
+    ) -> bool:
+        """Whether a pick was a uniform draw made while its sampler had no success to
+        learn from (unfitted, or fitted on failures alone): what
+        `competence_from_informed_only` keeps out of competence. An UNINFORMATIVE pick
+        from a fit that has seen a success -- a skill that has never failed, whose
+        one-class fit ties every candidate at 1.0 -- is evidence and counts."""
+        if consultation is not SamplerConsultation.UNINFORMATIVE:
+            return False
+        sampler = self._samplers.get(skill_name)
+        return sampler is None or not sampler.fitted_with_success
+
+    def record_competence_outcome(
+        self,
+        *,
+        model: OptimisticSkillCompetenceModel,
+        success: bool,
+        was_random_exploration: bool,
+        was_uninformative: bool,
+    ) -> None:
+        """What one outcome does to the competence model (see `observe_outcome`)."""
+        if self.competence_from_informed_only and was_uninformative and not was_random_exploration:
+            model.skip_try()
+            return
         if self.reproduce_predicators_double_observe:
             model.observe(success=success)
             if not was_random_exploration:
@@ -566,6 +625,24 @@ class EesMethod(Method):
             return
         if not was_random_exploration:
             model.observe(success=success)
+
+    def before_first_success(self, *, ground_skill: GroundSkill, success: bool) -> bool:
+        """Note this outcome, and whether `competence_after_first_success` keeps it out
+        of competence: a failure of a skill with parameters that has never succeeded.
+        The first success itself is evidence."""
+        excluded = self.excluded_before_first_success(ground_skill=ground_skill, success=success)
+        if success:
+            self._succeeded_skills.add(ground_skill.skill.name)
+        return excluded
+
+    def excluded_before_first_success(self, *, ground_skill: GroundSkill, success: bool) -> bool:
+        """`before_first_success`'s answer, without noting the outcome."""
+        return (
+            self.competence_after_first_success
+            and ground_skill.skill.param_dim > 0
+            and not success
+            and ground_skill.skill.name not in self._succeeded_skills
+        )
 
     def total_observations(self) -> int:
         return sum(model.num_observations for model in self._competence_models.values())
@@ -801,6 +878,25 @@ class EesMethod(Method):
         self._practice_tallies[skill_name] = self._practice_tallies.get(
             skill_name, SkillPracticeTally()
         ).with_attempt(success=success, consultation=consultation)
+        curve = self.curve_controlled_sampler
+        if (
+            curve is not None
+            and consultation is not SamplerConsultation.NO_SAMPLER
+            and curve.controls(name=skill_name)
+            and self.execution_counts_as_curve_try()
+        ):
+            curve.record_try(name=skill_name)
+
+    def execution_counts_as_curve_try(self) -> bool:
+        """Whether the execution just observed advances `--curve-controlled-sampler`'s n.
+        Exactly the executions that train their skill, unless a subclass says otherwise."""
+        return self.execution_trains_skill()
+
+    def execution_trains_skill(self) -> bool:
+        """Whether the execution just observed is a try of its own skill, as the toy's
+        `execution_trains` has it. Every practice execution is, unless a subclass runs
+        some skills only as setup (DP)."""
+        return True
 
     def practice_outcomes(self) -> dict[str, SkillPracticeTally]:
         """Per lifted skill, cumulative over the run; method_runner.py differences them
@@ -1308,9 +1404,10 @@ class EesMethod(Method):
     def observe_sampler_outcome(
         self, *, skill_name: str, param_dim: int, sampler_input: list[float], success: bool
     ) -> None:
-        self.sampler(skill_name=skill_name, param_dim=param_dim).observe(
-            sampler_input=sampler_input, success=success
-        )
+        sampler = self.sampler(skill_name=skill_name, param_dim=param_dim)
+        sampler.observe(sampler_input=sampler_input, success=success)
+        if self.refit_samplers_every_attempt:
+            sampler.fit()
 
     # ---------------------------------------------------------------- lifecycle
 
@@ -1509,9 +1606,14 @@ class EesMethod(Method):
         function of its arguments and draws no randomness, so nothing a run does
         changes."""
         skill = ground_skill.skill
+        curve = self.curve_controlled_sampler
         if skill.param_dim == 0:
             params: np.ndarray = np.zeros(0)
             record = None
+        elif curve is not None and curve.controls(name=skill.name):
+            params, record = self._curve_controlled_choice(
+                ground_skill=ground_skill, state=state, explore=explore, curve=curve
+            )
         else:
             candidates, diagnostics = self._draw_parameter_candidates(
                 ground_skill=ground_skill, state=state
@@ -1552,6 +1654,45 @@ class EesMethod(Method):
         return self._labeled_action(
             ground_skill=ground_skill, params=params, state=state, record=record
         ), record
+
+    def _curve_controlled_choice(
+        self,
+        *,
+        ground_skill: GroundSkill,
+        state: State,
+        explore: bool,
+        curve: CurveControlledSampler,
+    ) -> tuple[np.ndarray, "_SkillAttempt"]:
+        """`--curve-controlled-sampler`'s draw, filed as an ordinary informed pick: the
+        competence models count it as evidence, and the classifier still records the
+        outcome (it scores nothing while the oracle draws)."""
+        skill = ground_skill.skill
+        params = curve.draw(name=skill.name, rng=self._rng)
+        choice = SamplerChoice(params=params, was_random=False, was_informed=True)
+        self.record_parameter_sampling(
+            ground_skill=ground_skill,
+            explore=explore,
+            diagnostics=ParameterSamplingDiagnostics(
+                requested_candidates=1,
+                sampled_proposals=1,
+                accepted_candidates=1,
+                max_proposals=1,
+                rejection_reasons={},
+            ),
+            choice=choice,
+        )
+        return params, _SkillAttempt(
+            skill_name=skill.name,
+            param_dim=skill.param_dim,
+            sampler_input=self.sampler_input_row(
+                ground_skill=ground_skill, state=state, params=params
+            ),
+            params=[float(p) for p in params],
+            was_random_exploration=False,
+            was_informed_choice=True,
+            consultation=choice.consultation,
+            records_training_row=explore,
+        )
 
     def execute_random_ground_skill(
         self, *, ground_skill: GroundSkill, state: State
@@ -1978,14 +2119,16 @@ class _EesEpisode:
         )
 
     def _force_always_ask_reset(self, *, true_atoms: frozenset[GroundAtom]) -> None:
-        """The always-ask wrapper: after a parameterized skill (its outcome was observed
-        just above), or when the goal is unreachable without a human, ask for a full
-        reset to a freshly sampled start state."""
+        """The always-ask wrapper: after a parameterized skill or a failed
+        failure-trigger skill (its outcome was observed just above), or when the goal is
+        unreachable without a human, ask for a full reset to a freshly sampled start
+        state."""
         method = self._method
         rule = method.always_ask_reset
         assert rule is not None
-        if rule.take_owed():
-            reason = PARAMETERIZED_SKILL
+        owed = rule.take_owed()
+        if owed is not None:
+            reason = owed
         elif method.goal_unreachable(true_atoms=true_atoms, goal=self._goal):
             reason = STRANDED
         else:
@@ -2037,6 +2180,9 @@ class _EesEpisode:
             # `attempt is None` is exactly "this skill declares param_dim == 0", so no
             # sampler exists for it -- see execute_ground_skill on why that equivalence
             # now holds unconditionally.
+            rule = self._method.always_ask_reset
+            if rule is not None:
+                rule.observe_outcome(ground_skill=self._pending, success=success)
             self._method.record_practice_attempt(
                 skill_name=self._pending.skill.name,
                 success=success,
@@ -2050,6 +2196,12 @@ class _EesEpisode:
                 ground_skill=self._pending,
                 success=success,
                 was_random_exploration=attempt is not None and attempt.was_random_exploration,
+                was_uninformative=(
+                    attempt is not None
+                    and self._method.picked_before_sampler_success(
+                        skill_name=self._pending.skill.name, consultation=attempt.consultation
+                    )
+                ),
             )
             self._method.observe_symbolic_transition(
                 ground_skill=self._pending,
