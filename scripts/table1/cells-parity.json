@@ -79,7 +79,8 @@
     "--pomdp-cost-estimator",
     "running_mean",
     "--skill-cost-prior-steps",
-    "1"
+    "1",
+    "--no-pomdp-plan-within-step-budget"
    ],
    "cost": "scripts/table1/costs/tossing-ours-c100.json",
    "heldout_tasks": 50,
@@ -310,7 +311,8 @@
     "--pomdp-cost-estimator",
     "running_mean",
     "--skill-cost-prior-steps",
-    "1"
+    "1",
+    "--no-pomdp-plan-within-step-budget"
    ],
    "cost": "scripts/table1/costs/tossing-never.json",
    "heldout_tasks": 50,
@@ -395,7 +397,8 @@
     "--pomdp-cost-estimator",
     "running_mean",
     "--skill-cost-prior-steps",
-    "1"
+    "1",
+    "--no-pomdp-plan-within-step-budget"
    ],
    "cost": "scripts/table1/costs/tossing-ours-c5.json",
    "heldout_tasks": 50,
@@ -482,7 +485,8 @@
     "--pomdp-cost-estimator",
     "running_mean",
     "--skill-cost-prior-steps",
-    "1"
+    "1",
+    "--no-pomdp-plan-within-step-budget"
    ],
    "cost": "scripts/table1/costs/tossing-always.json",
    "heldout_tasks": 50,
@@ -599,7 +603,8 @@
     "--no-observe-session-end",
     "--pomdp-merge-interchangeable-outcomes",
     "--pomdp-cost-estimator",
-    "running_mean"
+    "running_mean",
+    "--no-pomdp-plan-within-step-budget"
    ],
    "cost": "scripts/table1/costs/pouring-ours-c5.json",
    "heldout_tasks": 51,
@@ -718,7 +723,8 @@
     "--no-observe-session-end",
     "--pomdp-merge-interchangeable-outcomes",
     "--pomdp-cost-estimator",
-    "running_mean"
+    "running_mean",
+    "--no-pomdp-plan-within-step-budget"
    ],
    "cost": "scripts/table1/costs/pouring-ours-c100.json",
    "heldout_tasks": 51,
@@ -841,7 +847,8 @@
     "--no-pomdp-merge-interchangeable-outcomes",
     "--no-observe-session-end",
     "--pomdp-cost-estimator",
-    "running_mean"
+    "running_mean",
+    "--no-pomdp-plan-within-step-budget"
    ],
    "cost": "scripts/table1/costs/pouring-always.json",
    "heldout_tasks": 51,
@@ -1060,7 +1067,8 @@
     "--no-pomdp-merge-interchangeable-outcomes",
     "--no-observe-session-end",
     "--pomdp-cost-estimator",
-    "running_mean"
+    "running_mean",
+    "--no-pomdp-plan-within-step-budget"
    ],
    "cost": "scripts/table1/costs/pouring-never.json",
    "heldout_tasks": 51,
@@ -1503,7 +1511,8 @@
     "--pomdp-cost-estimator",
     "running_mean",
     "--skill-cost-prior-steps",
-    "1"
+    "1",
+    "--pomdp-plan-within-step-budget"
    ],
    "cost": "scripts/table1/costs/sweeping-ours-c0.05.json",
    "heldout_tasks": 50,
@@ -1813,7 +1822,8 @@
     "--pomdp-cost-estimator",
     "running_mean",
     "--skill-cost-prior-steps",
-    "1"
+    "1",
+    "--pomdp-plan-within-step-budget"
    ],
    "cost": "scripts/table1/costs/sweeping-ours-c0.2.json",
    "heldout_tasks": 50,
@@ -2984,7 +2994,8 @@
     "--pomdp-cost-estimator",
     "running_mean",
     "--skill-cost-prior-steps",
-    "1"
+    "1",
+    "--pomdp-plan-within-step-budget"
    ],
    "cost": "scripts/table1/costs/sweeping-never.json",
    "heldout_tasks": 50,
@@ -3299,7 +3310,8 @@
     "--pomdp-cost-estimator",
     "running_mean",
     "--skill-cost-prior-steps",
-    "1"
+    "1",
+    "--pomdp-plan-within-step-budget"
    ],
    "cost": "scripts/table1/costs/sweeping-always.json",
    "heldout_tasks": 50,
