@@ -110,6 +110,9 @@ class ParityRescore:
         "practice_cost_config",
         "skip_skill_benchmark_gate",
     )
+    # Values a run writes into its own args as it starts, not launch flags. The rescore
+    # evaluates with the run's saved value, so it scores the scene the run practised in.
+    DERIVED: ClassVar[tuple[str, ...]] = ("kitchen_config_resolved",)
     REWARD: ClassVar[dict[str, float]] = {"sweep3": 3.0, "sweep5": 4.0}
     REWARDED_ENVIRONMENTS: ClassVar[tuple[str, ...]] = ("racktoserving3d",)
 
@@ -127,10 +130,18 @@ class ParityRescore:
         differing = sorted(
             key
             for key in saved.keys() | parsed.keys()
-            if key not in ParityRescore.EXEMPT and str(parsed.get(key)) != str(saved.get(key))
+            if key not in ParityRescore.EXEMPT + ParityRescore.DERIVED
+            and str(parsed.get(key)) != str(saved.get(key))
         )
         if differing:
             raise ValueError(f"the run was launched with other flags: {differing}")
+
+    @staticmethod
+    def carry_derived(*, saved: dict[str, str], parsed: dict[str, Any]) -> dict[str, Any]:
+        return {
+            **parsed,
+            **{key: saved[key] for key in ParityRescore.DERIVED if key in saved},
+        }
 
     @staticmethod
     def reward(*, tasks: list[dict[str, Any]], recordings: list[Path]) -> float:
@@ -167,7 +178,7 @@ class ParityRescore:
         ParityRescore.check(saved=saved, parsed=parsed)
         if parsed.get("evaluation_task_rng") != "per-task":
             raise ValueError("a held-out re-score needs --evaluation-task-rng per-task")
-        return parsed
+        return ParityRescore.carry_derived(saved=saved, parsed=parsed)
 
     @staticmethod
     def part(job: tuple[str, dict[str, Any], str, list[int]]) -> None:  # noqa: PLR0917 -- Pool.map

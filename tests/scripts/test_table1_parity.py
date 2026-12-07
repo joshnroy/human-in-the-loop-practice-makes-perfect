@@ -116,3 +116,17 @@ def test_the_rescore_refuses_a_run_launched_with_other_flags() -> None:
             saved=saved, parsed={"seed": 3, "num_test_tasks": 10, "human_reset": False}
         )
     ParityRescore.check(saved=saved, parsed={"seed": 3, "num_test_tasks": 10, "human_reset": True})
+
+
+def test_a_value_the_run_derived_at_startup_is_not_a_launch_flag() -> None:
+    """The Kitchen CLI writes its resolved config into the run's args as it starts, so the
+    saved snapshot has it and a fresh parse does not; that is not a different launch."""
+    saved = {"seed": "3", "kitchen_config_resolved": '{"variant": "v1"}'}
+    ParityRescore.check(saved=saved, parsed={"seed": 3})
+
+
+def test_the_rescore_evaluates_with_the_config_the_run_resolved() -> None:
+    saved = {"seed": "3", "kitchen_config_resolved": '{"variant": "v1"}'}
+    carried = ParityRescore.carry_derived(saved=saved, parsed={"seed": 3})
+    assert carried == {"seed": 3, "kitchen_config_resolved": '{"variant": "v1"}'}
+    assert ParityRescore.carry_derived(saved={"seed": "3"}, parsed={"seed": 3}) == {"seed": 3}
