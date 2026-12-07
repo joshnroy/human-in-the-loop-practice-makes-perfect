@@ -296,6 +296,12 @@ jobs:
             tests/test_*.py
         env:
           FD_EXEC_PATH: ${{ github.workspace }}/downward
+          # Nothing here renders, but some method tests build a MuJoCo scene (a Serving or
+          # SweepOffShelf3D hard reset) and also train a torch sampler. With GL disabled
+          # MuJoCo loads no OpenGL, so neither the missing OSMesa (glGetError on None) nor
+          # its LLVM clash with triton can bite; a test that renders fails loudly instead.
+          MUJOCO_GL: "disable"
+          PYOPENGL_PLATFORM: ""
       # The input to `python -m tests.ci_shard junit-*/*.xml`, which rebalances the shards.
       - name: Upload per-test durations
         if: ${{ !cancelled() }}
