@@ -29,7 +29,9 @@ dependencies = [
 [project.optional-dependencies]
 dp = ["gurobipy==13.0.0"]
 dev = [
-    "pytest",
+    # Below 9: pytest-xdist 3.8.0's `--dist loadgroup` is a silent no-op on pytest 9
+    # (tests/test_xdist_groups.py). Lift it once an xdist release groups on pytest 9.
+    "pytest<9",
     "pytest-cov",
     # CI runs every pytest job with `-n auto`.
     "pytest-xdist",
