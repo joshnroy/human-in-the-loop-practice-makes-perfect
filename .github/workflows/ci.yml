@@ -539,6 +539,16 @@ jobs:
               assert root in path.parents, f"{mod.__name__} resolves to {path}, not under {root}"
               print(f"{mod.__name__}: {path}")
           PY
+      # MuJoCo and numpy choose SIMD code paths by CPU, so a contact-sensitive test can
+      # follow a different, still deterministic, trajectory on each runner CPU model. The
+      # model and its SIMD flags here, in the log and the job summary, tell those apart.
+      - name: Log the runner CPU
+        run: |
+          model=$(lscpu | sed -n 's/^Model name: *//p')
+          simd=$(grep -m1 '^flags' /proc/cpuinfo | tr ' ' '\n' | grep -E '^(sse4_2|avx|avx2|fma|avx512[a-z0-9_]*|amx[a-z0-9_]*)$' | sort | tr '\n' ' ')
+          echo "cpu: $model"
+          echo "simd: $simd"
+          echo "**Runner CPU:** $model; SIMD: $simd" >> "$GITHUB_STEP_SUMMARY"
       # The upstream lazy installer writes one shared extension without a lock.
       # Compile and import it before xdist workers can race on the same .so.
       - name: Build and verify Kinova IKFast before parallel tests
